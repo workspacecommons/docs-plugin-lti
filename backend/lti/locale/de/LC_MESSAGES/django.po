@@ -1,0 +1,147 @@
+# German translation of the LTI application of Docs.
+# This file is distributed under the same license as the docs-plugin-lti package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: docs-plugin-lti\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-11 21:41+0000\n"
+"PO-Revision-Date: 2026-12-11 22:00+0000\n"
+"Last-Translator: \n"
+"Language-Team: German\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "pending"
+msgstr "ausstehend"
+
+msgid "Yes"
+msgstr "Ja"
+
+msgid "No"
+msgstr "Nein"
+
+msgid "Pending"
+msgstr "Ausstehend"
+
+msgid "No active deep-linking session for this request."
+msgstr "Keine aktive Deep-Linking-Sitzung für diese Anfrage."
+
+msgid "Unknown platform for this deep-link session."
+msgstr "Unbekannte Plattform für diese Deep-Linking-Sitzung."
+
+msgid "Ghost users cannot use or duplicate an existing document."
+msgstr ""
+"Ghost-Benutzer können kein vorhandenes Dokument verwenden oder duplizieren."
+
+msgid "A document is required for this action."
+msgstr "Für diese Aktion ist ein Dokument erforderlich."
+
+msgid "This document does not exist."
+msgstr "Dieses Dokument existiert nicht."
+
+msgid "You do not own this document."
+msgstr "Sie sind nicht Eigentümer dieses Dokuments."
+
+msgid "A service account is required to create a document for a ghost user."
+msgstr ""
+"Zum Erstellen eines Dokuments für einen Ghost-Benutzer ist ein Dienstkonto "
+"erforderlich."
+
+msgid "LTI 1.3 tool integration"
+msgstr "LTI-1.3-Tool-Integration"
+
+msgid "Collaborative"
+msgstr "Gemeinsam"
+
+msgid "Handout"
+msgstr "Handout"
+
+msgid "platform key"
+msgstr "Plattformschlüssel"
+
+msgid "key of the LTI platform"
+msgstr "Schlüssel der LTI-Plattform"
+
+msgid "deployment id"
+msgstr "Deployment-ID"
+
+msgid "deployment id of the platform that registered this tool"
+msgstr "Deployment-ID der Plattform, die dieses Tool registriert hat"
+
+msgid "resource link id"
+msgstr "Ressourcenlink-ID"
+
+msgid ""
+"LMS identifier of the activity; null while the row is pending (deep-linked, "
+"awaiting activation)"
+msgstr ""
+"LMS-Kennung der Aktivität; leer, solange der Eintrag aussteht (per Deep "
+"Linking ausgewählt, wartet auf Aktivierung)"
+
+msgid "document"
+msgstr "Dokument"
+
+msgid "the Docs document this activity opens"
+msgstr "das Docs-Dokument, das diese Aktivität öffnet"
+
+msgid "mode"
+msgstr "Modus"
+
+msgid "activity display mode (collaborative / handout)"
+msgstr "Anzeigemodus der Aktivität (gemeinsam / Handout)"
+
+msgid "source"
+msgstr "Herkunft"
+
+msgid "Deep link"
+msgstr "Deep Link"
+
+msgid "Pasted URL"
+msgstr "Eingefügte URL"
+
+msgid "how the activity was set up (deep linking or a pasted URL)"
+msgstr ""
+"wie die Aktivität eingerichtet wurde (Deep Linking oder eingefügte URL)"
+
+msgid "created by"
+msgstr "erstellt von"
+
+msgid "the user who selected/activated this activity"
+msgstr "der Benutzer, der diese Aktivität ausgewählt oder aktiviert hat"
+
+msgid "active"
+msgstr "aktiv"
+
+msgid "admin switch to deactivate a row; open sessions stop at next request"
+msgstr ""
+"Schalter für Administratoren zum Deaktivieren des Eintrags; offene Sitzungen "
+"enden bei der nächsten Anfrage"
+
+msgid "context id"
+msgstr "Kontext-ID"
+
+msgid "context title"
+msgstr "Kontexttitel"
+
+msgid "resource link title"
+msgstr "Titel des Ressourcenlinks"
+
+msgid "last launch at"
+msgstr "letzter Start am"
+
+msgid "LTI link"
+msgstr "LTI-Link"
+
+msgid "LTI links"
+msgstr "LTI-Links"
+
+msgid "(pending)"
+msgstr "(ausstehend)"
+
+msgid "Access through an LTI session is restricted to the launched document."
+msgstr ""
+"Der Zugriff über eine LTI-Sitzung ist auf das gestartete Dokument beschränkt."

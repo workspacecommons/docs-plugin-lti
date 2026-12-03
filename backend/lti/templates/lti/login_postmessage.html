@@ -1,0 +1,95 @@
+{% comment %}
+  LTI OIDC login initiation — IMS client-side postMessages path.
+
+  Rendered by LtiLoginView when the LMS login request carries an
+  ``lti_storage_target``. The page stores the OIDC ``state`` in the platform
+  window via an ``lti.put_data`` postMessage, then navigates this frame to
+  the platform's authorization URL (which carries the ``state`` and ``nonce``
+  as OIDC parameters). The stored ``state`` is later recovered by the launch
+  page (``lti.get_data``) and matched against the one the platform echoes —
+  this keeps the login-CSRF state binding working inside the LMS iframe even
+  when third-party cookies are blocked.
+
+  The platform (Moodle, Canvas, …) receives ``lti.put_data`` ({key, value}) on
+  its storage frame and answers with ``lti.put_data.response``; the navigation happens on
+  that acknowledgement, with a short timeout as a fallback for platforms that
+  acknowledge asynchronously.
+
+  Data is injected via ``json_script`` so nothing here is HTML-injected; the
+  values are JSON-serialised and read back with ``JSON.parse``.
+{% endcomment %}{{ state|json_script:"lti-login-state" }}
+{{ lti_storage_target|json_script:"lti-login-target" }}
+{{ message_id|json_script:"lti-login-message-id" }}
+{{ platform_origin|json_script:"lti-login-origin" }}
+{{ auth_login_url|json_script:"lti-login-auth-url" }}
+<script nonce="{{ csp_nonce }}">
+  (function () {
+    "use strict";
+    var state = JSON.parse(
+      document.getElementById("lti-login-state").textContent
+    );
+    var target = JSON.parse(
+      document.getElementById("lti-login-target").textContent
+    );
+    var messageId = JSON.parse(
+      document.getElementById("lti-login-message-id").textContent
+    );
+    // The origin of the platform's authorization endpoint: the only one the
+    // messages go to and are accepted from (IMS client-side postMessages).
+    var platformOrigin = JSON.parse(
+      document.getElementById("lti-login-origin").textContent
+    );
+    var authUrl = JSON.parse(
+      document.getElementById("lti-login-auth-url").textContent
+    );
+
+    // IMS LTI Client Side postMessages: the storage frame is named by
+    // ``lti_storage_target`` (``_parent`` = the platform window itself) and
+    // messages carry ``key``/``value``. The key is namespaced by the state.
+    var storageKey = "lti1p3_state_" + state;
+    var storageFrame =
+      target === "_parent" ? window.parent : window.parent.frames[target];
+    var navigated = false;
+
+    function navigate() {
+      if (navigated) {
+        return;
+      }
+      navigated = true;
+      // Same browsing context (the frame that started the login), never the
+      // top window: the LMS page must stay and keep hosting this iframe.
+      window.location.href = authUrl;
+    }
+
+    function onMessage(event) {
+      var msg = event.data;
+      if (
+        event.source === storageFrame &&
+        event.origin === platformOrigin &&
+        msg &&
+        msg.subject === "lti.put_data.response" &&
+        msg.message_id === messageId
+      ) {
+        window.removeEventListener("message", onMessage);
+        navigate();
+      }
+    }
+
+    window.addEventListener("message", onMessage);
+    if (storageFrame) {
+      storageFrame.postMessage(
+        {
+          subject: "lti.put_data",
+          message_id: messageId,
+          key: storageKey,
+          value: state
+        },
+        platformOrigin
+      );
+    }
+
+    // Fallback: a platform that never acknowledges the put (or has no such
+    // frame) must not stall the login; the launch then fails its state check.
+    setTimeout(navigate, 1500);
+  })();
+</script>
