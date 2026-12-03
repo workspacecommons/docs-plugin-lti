@@ -1,0 +1,98 @@
+name: Release
+
+# Release workflow, triggered only by a tag matching `v*.*.*`.
+#
+# Runs `ci.yml`'s checks, verifies the tag matches BOTH the npm and PyPI
+# versions, then publishes both via OIDC trusted publishing (no credentials).
+#
+# Prerequisites (documented, not code): the npm org enables provenance/OIDC
+# publishing; the PyPI project registers a trusted publisher for this repo.
+#
+# Third-party actions are pinned to maintained major-version tags; no secret
+# or token literal appears in this file.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+# The publish steps need an OIDC token (id-token) to authenticate with
+# npm and PyPI without a stored credential.
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  # The checks of `ci.yml`, so a version tag never publishes a failed build.
+  validate:
+    name: Validate
+    uses: ./.github/workflows/ci.yml
+
+  # Verify `ref_name` (tag without the leading `v`) equals BOTH the npm and
+  # PyPI versions; a mismatch is a hard failure (lockstep release).
+  check-versions:
+    name: Check version lockstep
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Verify the tag matches both npm and PyPI versions
+        shell: bash
+        run: |
+          tag="${{ github.ref_name }}"
+          tag="${tag#v}"
+          npm_version="$(python -c "import json; print(json.load(open('frontend/package.json'))['version'])")"
+          py_version="$(python -c "import sys, tomllib; print(tomllib.load(open('backend/pyproject.toml','rb'))['project']['version'])")"
+          echo "ref_name (stripped): ${tag}"
+          echo "frontend/package.json version: ${npm_version}"
+          echo "backend/pyproject.toml version: ${py_version}"
+          if [ "${tag}" != "${npm_version}" ] || [ "${tag}" != "${py_version}" ]; then
+            echo "Version mismatch: tag '${tag}', npm '${npm_version}', PyPI '${py_version}'" >&2
+            exit 1
+          fi
+
+  publish:
+    name: Publish
+    needs: [validate, check-versions]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+
+      # Trusted publishing needs npm 11.5.1 or later.
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.x"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Update npm
+        run: npm install -g npm@latest
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # `npm publish --provenance` uses the OIDC `id-token`; no secret here.
+      - name: Publish to npm (trusted publishing, provenance)
+        working-directory: frontend
+        run: npm publish --provenance --access public
+
+      # --- PyPI ---
+      - name: Build the sdist and wheel
+        working-directory: backend
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: Publish to PyPI (trusted publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: backend/dist

@@ -1,0 +1,94 @@
+name: CI
+
+# Lints and tests the frontend plugin and the Django backend against a Docs
+# checkout with the plugin system (``workspacecommons/docs``, ``DOCS_REF``).
+#
+# actions/checkout only writes inside the workspace: this repository goes to
+# ``docs-plugin-lti/`` and Docs next to it in ``docs/``, the ``../docs``
+# layout the Makefile expects.
+#
+# Third-party actions are pinned to maintained major-version tags; no secret
+# or token literal appears in this file.
+
+on:
+  push:
+  pull_request:
+  # The release workflow runs these checks before it publishes.
+  workflow_call:
+
+# The workflow only reads from checked-out repositories and containers; it
+# needs no write scopes and no OIDC token (unlike the release workflow).
+permissions:
+  contents: read
+
+env:
+  # The Docs branch with the plugin system.
+  DOCS_REF: lti/v1
+  DOCS_DIR: ${{ github.workspace }}/docs
+
+defaults:
+  run:
+    working-directory: docs-plugin-lti
+
+jobs:
+  frontend:
+    name: Frontend (lint + test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+        with:
+          path: docs-plugin-lti
+
+      - name: Checkout Docs
+        uses: actions/checkout@v7
+        with:
+          repository: workspacecommons/docs
+          ref: ${{ env.DOCS_REF }}
+          path: docs
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.x"
+
+      - name: Link the frontend tooling to the Docs checkout
+        run: frontend/scripts/link-docs.sh
+
+      - name: Install Docs frontend dependencies (frozen lockfile)
+        working-directory: docs/src/frontend
+        run: yarn install --frozen-lockfile
+
+      # The tools and packages come from the node_modules of the Docs
+      # checkout, which ``link-docs.sh`` linked into ``frontend/``.
+      - name: Lint the frontend plugin
+        working-directory: docs-plugin-lti/frontend
+        run: yarn lint
+
+      - name: Test the frontend plugin
+        working-directory: docs-plugin-lti/frontend
+        run: yarn test
+
+  backend:
+    name: Backend (lint + test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+        with:
+          path: docs-plugin-lti
+
+      - name: Checkout Docs
+        uses: actions/checkout@v7
+        with:
+          repository: workspacecommons/docs
+          ref: ${{ env.DOCS_REF }}
+          path: docs
+
+      # Builds the Docs app-dev image on first use, then runs the linters
+      # and ``lti/tests`` in it, with the database and the media storage.
+      - name: Lint the backend plugin
+        run: make lint-backend
+
+      - name: Test the backend plugin
+        run: make test-backend
