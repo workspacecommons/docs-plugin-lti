@@ -1,0 +1,73 @@
+# The services of the LTI end-to-end tests, on top of the e2e stack of a Docs
+# checkout (see CONTRIBUTING.md): run with `make e2e`, which sets PLUGIN_DIR.
+services:
+  app-dev:
+    image: impress:backend-lti
+    build: !reset
+    environment:
+      # The development configuration does not install the applications of
+      # the installed packages: name it.
+      THIRD_PARTY_APPS: lti
+      LTI_TOOL_PRIVATE_KEY_FILE: /run/lti-test-key.pem
+      LTI_GHOST_SUB_SECRET: ThisIsAnExampleSecretForTestsOnly-not-a-real-one
+      # Users are matched on their email; an activity that sends none gets a
+      # course-scoped ghost.
+      LTI_PLATFORMS: >-
+        [{"key":"fake-lms","name":"Fake LMS","issuer":"http://fake-lms:8084",
+        "client_id":"docs-tool-client-id","deployment_ids":["deployment-1"],
+        "auth_login_url":"http://localhost:8084/oauth/authorize/",
+        "auth_token_url":"http://fake-lms:8084/oauth/token/",
+        "jwks_url":"http://fake-lms:8084/jwks","auto_match_user":true,
+        "ghost_user_per_context":true,"service_account_email":"user.test0@example.com"}]
+      DJANGO_CSRF_TRUSTED_ORIGINS: http://localhost:8072,http://localhost:3000,http://localhost:8085
+    volumes:
+      - ${PLUGIN_DIR:?}/.data/lti-test-key.pem:/run/lti-test-key.pem:ro
+
+  yhub-e2e:
+    environment:
+      COLLABORATION_SERVER_ORIGIN: http://localhost:3000,http://localhost:8085
+
+  # The frontend with the plugin, its API on the origin of `lti-proxy`, as
+  # behind a production ingress
+  frontend-lti:
+    user: "${DOCKER_USER:-1000}"
+    image: impress:frontend-lti
+    environment:
+      - FRAME_ANCESTORS_URL=http://app-dev:8000/api/v1.0/embedded/frame-ancestors/
+      # Docker's DNS: the backend address changes when it is recreated
+      - FRAME_ANCESTORS_RESOLVER=127.0.0.11
+
+  # The single origin the learning platform reaches Docs on
+  lti-proxy:
+    image: nginx:1.25
+    ports:
+      - "8085:8085"
+    volumes:
+      - ${PLUGIN_DIR:?}/e2e/nginx/lti.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - app-dev
+      - frontend-lti
+
+  # The fake learning platform driving the launches and deep links
+  fake-lms:
+    user: "${DOCKER_USER:-1000}"
+    image: impress:backend-development
+    command: ["python", "-m", "lti.fake_lms.server"]
+    environment:
+      FAKE_LMS_HOST: "0.0.0.0"
+      FAKE_LMS_PORT: "8084"
+      FAKE_LMS_DOCS_ORIGIN: "http://localhost:8085"
+      FAKE_LMS_DEEP_LINK_RETURN_URL: "http://localhost:8084/dlti/return/"
+      PYTHONPATH: /plugins/backend:/app
+    networks:
+      default:
+        aliases:
+          - fake-lms
+    volumes:
+      - ./src/backend:/app
+      - /app/.venv
+      - ${PLUGIN_DIR:?}/backend:/plugins/backend:ro
+    ports:
+      - "8084:8084"
+    depends_on:
+      - app-dev
