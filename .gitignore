@@ -1,0 +1,18 @@
+node_modules
+*.tsbuildinfo
+coverage/
+tsconfig.docs.json
+
+# Python / backend build artifacts
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv
+backend/*.egg-info/
+/.data/
+e2e-screenshots/
+e2e/tsconfig.json
+
+# Stryker (frontend mutation testing)
+/frontend/.stryker/
