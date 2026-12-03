@@ -1,0 +1,48 @@
+# docs-plugin-lti: the publishable PyPI package of the Docs LTI Django app
+# (the frontend half ships separately as ``@workspacecommons/docs-plugin-lti``).
+#
+# Build backend: setuptools, not Docs' ``uv_build``, for offline builds (uv's
+# backend is coupled to its resolver); the app only ever runs inside Docs.
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "docs-plugin-lti"
+description = "Backend plugin of the LTI application of Docs: the deep-linking Django application"
+license = { text = "MIT" }
+# Mirrored from ``frontend/package.json``; the release workflow hard-fails if
+# the tag does not match both versions.
+version = "0.1.0"
+authors = [{ name = "Samuel Paccoud", email = "samuel@sampaccoud.com" }]
+# Docs is the single consumer and pins the interpreter; only a loose floor is needed.
+requires-python = ">=3.12"
+# Runtime dependencies stay empty: every ``lti`` import is installed by Docs.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/workspacecommons/docs-plugin-lti"
+Repository = "https://github.com/workspacecommons/docs-plugin-lti"
+Issues = "https://github.com/workspacecommons/docs-plugin-lti/issues"
+
+# Docs installs the Django apps its images are built with from the packages it
+# ingests, looking them up under this entry-point group: each value is the
+# importable module name (here the ``lti`` app itself).
+[project.entry-points."docs.third_party_apps"]
+lti = "lti"
+
+# Dev tooling is provided by Docs' ``app-dev`` container, so it is not declared here.
+
+[tool.setuptools]
+# ``templates`` is non-Python and must be packaged explicitly because the app
+# is consumed installed; ``migrations`` ship as Python and need no declaration.
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["lti", "lti.*"]
+# ``lti.fake_lms`` is a standalone dev/e2e-only service Docs never needs installed.
+exclude = ["lti.fake_lms", "lti.fake_lms.*"]
+
+[tool.setuptools.package-data]
+lti = ["templates/**/*"]

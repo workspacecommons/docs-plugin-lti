@@ -1,0 +1,112 @@
+{% comment %}
+  LTI launch — IMS client-side postMessages second pass.
+
+  First response to a platform ``form_post`` when the ``state`` is stored
+  client-side (the login used ``lti.put_data``). The page asks the platform
+  storage window for the previously stored ``state`` via ``lti.get_data`` and,
+  once it matches the ``state`` the platform echoed in its ``form_post``,
+  re-submits the ``id_token`` (together with the ``state`` and a
+  ``lti_state_source=postmessage`` marker) back to the launch endpoint. The
+  marker tells ``LtiLaunchView`` that the state check was done client-side and
+  the signed id_token should now be processed.
+
+  The platform answers ``lti.get_data`` with ``lti.get_data.response``
+  carrying the stored ``data``. A short timeout is provided for platforms that
+  respond asynchronously; on a mismatch, the page refuses to submit.
+
+  Data is injected via ``json_script`` so nothing here is HTML-injected; the
+  values are JSON-serialised and read back with ``JSON.parse``.
+{% endcomment %}{{ id_token|json_script:"lti-launch-id-token" }}
+{{ state|json_script:"lti-launch-state" }}
+{{ lti_storage_target|json_script:"lti-launch-target" }}
+{{ message_id|json_script:"lti-launch-message-id" }}
+{{ platform_origin|json_script:"lti-launch-origin" }}
+{{ launch_url|json_script:"lti-launch-url" }}
+<script nonce="{{ csp_nonce }}">
+  (function () {
+    "use strict";
+    var idToken = JSON.parse(
+      document.getElementById("lti-launch-id-token").textContent
+    );
+    var postedState = JSON.parse(
+      document.getElementById("lti-launch-state").textContent
+    );
+    var target = JSON.parse(
+      document.getElementById("lti-launch-target").textContent
+    );
+    var messageId = JSON.parse(
+      document.getElementById("lti-launch-message-id").textContent
+    );
+    // The origin of the platform's authorization endpoint: the only one the
+    // messages go to and are accepted from (IMS client-side postMessages).
+    var platformOrigin = JSON.parse(
+      document.getElementById("lti-launch-origin").textContent
+    );
+    var launchUrl = JSON.parse(
+      document.getElementById("lti-launch-url").textContent
+    );
+
+    function submitLaunch(retrievedState) {
+      if (retrievedState !== postedState) {
+        // Client-side state check failed: the stored state does not match the
+        // one the platform echoed. Do not submit (login-CSRF guard).
+        document.body.textContent = "LTI state mismatch.";
+        return;
+      }
+      var form = document.createElement("form");
+      form.method = "POST";
+      form.action = launchUrl;
+      form.style.display = "none";
+      var fields = {
+        id_token: idToken,
+        state: retrievedState,
+        lti_state_source: "postmessage"
+      };
+      Object.keys(fields).forEach(function (name) {
+        var input = document.createElement("input");
+        input.type = "hidden";
+        input.name = name;
+        input.value = fields[name];
+        form.appendChild(input);
+      });
+      document.body.appendChild(form);
+      form.submit();
+    }
+
+    var storageKey = "lti1p3_state_" + postedState;
+    var storageFrame =
+      target === "_parent" ? window.parent : window.parent.frames[target];
+
+    function onMessage(event) {
+      var msg = event.data;
+      if (
+        event.source === storageFrame &&
+        event.origin === platformOrigin &&
+        msg &&
+        msg.subject === "lti.get_data.response" &&
+        msg.message_id === messageId
+      ) {
+        window.removeEventListener("message", onMessage);
+        submitLaunch(msg.value);
+      }
+    }
+
+    window.addEventListener("message", onMessage);
+    if (storageFrame) {
+      storageFrame.postMessage(
+        {
+          subject: "lti.get_data",
+          message_id: messageId,
+          key: storageKey
+        },
+        platformOrigin
+      );
+    }
+
+    // Fallback: platforms that never answer lti.get_data would otherwise hang
+    // the iframe forever.
+    setTimeout(function () {
+      document.body.textContent = "LTI launch timed out.";
+    }, 5000);
+  })();
+</script>
