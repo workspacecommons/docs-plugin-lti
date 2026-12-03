@@ -1,0 +1,42 @@
+{
+  "name": "@workspacecommons/docs-plugin-lti",
+  "version": "0.1.0",
+  "description": "Frontend plugin of the LTI application of Docs: its deep-linking, activation, waiting and error pages",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/workspacecommons/docs-plugin-lti"
+  },
+  "files": [
+    "src",
+    "locales",
+    "README.md",
+    "LICENSE",
+    "!src/**/__tests__",
+    "!src/**/*.spec.*",
+    "!src/**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "main": "src/index.ts",
+  "docsPlugin": {
+    "name": "lti"
+  },
+  "scripts": {
+    "write-tsconfig-docs": "scripts/write-tsconfig-docs.sh",
+    "lint": "npm run write-tsconfig-docs && tsc --noEmit && eslint .",
+    "test": "vitest run",
+    "extract-translations": "i18next"
+  },
+  "peerDependencies": {
+    "@gouvfr-lasuite/ui-components": "1.2.0",
+    "next": "16.4.3",
+    "react": "*",
+    "react-i18next": "17.0.15",
+    "react-intersection-observer": "11.0.1",
+    "styled-components": "6.5.3",
+    "use-debounce": "10.1.1"
+  }
+}

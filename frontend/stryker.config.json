@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker/master/packages/core/schema/stryker-core.schema.json",
+  "testRunner": "vitest",
+  "vitest": {
+    "configFile": "vitest.config.ts"
+  },
+  "coverageAnalysis": "perTest",
+  "inPlace": true,
+  "mutate": [
+    "src/**/*.{ts,tsx}",
+    "!src/**/__tests__/**",
+    "!src/**/*.{spec,test}.{ts,tsx}",
+    "!src/**/*.d.ts",
+    "!src/components/styled.ts"
+  ],
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
+  "jsonReporter": {
+    "fileName": ".stryker/report.json"
+  },
+  "tempDirName": ".stryker/tmp",
+  "timeoutMS": 20000,
+  "incremental": true,
+  "incrementalFile": ".stryker/incremental.json",
+  "ignoreStatic": true
+}
