@@ -8,23 +8,23 @@
     "url": "https://github.com/workspacecommons/docs-plugin-lti"
   },
   "files": [
-    "src",
+    "dist",
     "locales",
     "README.md",
-    "LICENSE",
-    "!src/**/__tests__",
-    "!src/**/*.spec.*",
-    "!src/**/*.test.*"
+    "LICENSE"
   ],
   "publishConfig": {
     "access": "public",
     "provenance": true
   },
-  "main": "src/index.ts",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "docsPlugin": {
     "name": "lti"
   },
   "scripts": {
+    "build": "scripts/build.sh",
+    "prepack": "scripts/build.sh",
     "write-tsconfig-docs": "scripts/write-tsconfig-docs.sh",
     "lint": "npm run write-tsconfig-docs && tsc --noEmit && eslint .",
     "test": "vitest run",
