@@ -44,7 +44,9 @@ no routes, no imports.
   LMS custom parameter. A Docs administrator can deactivate any row; open
   sessions stop at their next request.
 - **Users are matched, or scoped as ghosts.** Matching (`auto_match_user=true`)
-  uses exactly one active Docs user (email or SSO `sub`); otherwise the LMS
+  uses exactly one active Docs user, found by a claim of the launch (`email`
+  or `lis.person_sourcedid`) compared with a field of the account (its email
+  or its SSO `sub`), chosen per platform; otherwise the LMS
   user becomes a deterministic, course-scoped **ghost user** whose identity is
   derived from an HMAC of the platform key, course id and LMS subject. Docs
   never creates real users through LTI.

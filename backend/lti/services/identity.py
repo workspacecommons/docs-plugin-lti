@@ -4,10 +4,11 @@ LTI user resolution.
 ``resolve_user`` is the single entry point by which the LTI launch view turns
 an id_token into a Docs user. It implements the identity rules:
 
-- ``auto_match_user=True``: match an existing Docs user by the ``email``
-  claim, ignoring case. Exactly one active match is used; anything else (no
-  match, several matches, an inactive match or a missing claim) falls back to
-  a ghost resolved exactly like mode False. Docs never creates real users
+- ``auto_match_user=True``: match an existing Docs user whose
+  ``match_user_field`` holds the value of the ``match_claim`` of the launch
+  (both ``email`` by default). Exactly one active match is used; anything else
+  (no match, several matches, an inactive match or a missing claim) falls back
+  to a ghost resolved exactly like mode False. Docs never creates real users
   through LTI.
 - ``auto_match_user=False``: a ghost user found or created by a deterministic,
   structured ``sub`` (HMAC-SHA256 keyed with ``LTI_GHOST_SUB_SECRET``).
@@ -23,6 +24,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
 from django.db import IntegrityError, transaction
 
+from lti.platforms import MATCH_CLAIMS
 from lti.services.launch import CLAIM_CONTEXT
 
 logger = logging.getLogger(__name__)
@@ -128,29 +130,52 @@ def resolve_user(platform, claims):
     - ``auto_match_user=False``: always the ghost user found/created by the
       deterministic structured ``sub``.
     - ``auto_match_user=True``: the existing Docs user if exactly one active
-      user has the email of the launch; otherwise (no match, several
-      matches, an inactive match or a missing claim) the ghost user. Docs never
-      creates real users through LTI.
+      user matches the launch on the claim and field of the platform;
+      otherwise (no match, several matches, an inactive match or a missing
+      claim) the ghost user. Docs never creates real users through LTI.
     """
     if platform.auto_match_user:
-        user = _match_existing_user(claims)
+        user = _match_existing_user(platform, claims)
         if user is not None:
             return user
     return _get_or_create_ghost(platform, claims)
 
 
-def _match_existing_user(claims):
+def _claim_value(claims, path):
     """
-    Return the single active user whose email is the launch's, or None.
+    Return the string found at ``path`` in the claims, stripped.
 
-    The ``email`` claim is compared with the Docs email ignoring case. A
-    missing or non-string claim, no match, several matches or an inactive
-    match all return None.
+    None when the claim is missing, empty or not a string.
     """
-    email = claims.get("email")
-    if not isinstance(email, str) or not email.strip():
+    value = claims
+    for name in path:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(name)
+    if not isinstance(value, str):
         return None
-    candidates = list(User.objects.filter(email__iexact=email.strip())[:2])
+    return value.strip() or None
+
+
+def _match_existing_user(platform, claims):
+    """
+    Return the single active user matching the launch, or None.
+
+    The ``match_claim`` of the platform is compared with the
+    ``match_user_field`` of the Docs users: ignoring case for an email, exactly
+    for any other field. Ghosts are never matched. A missing or non-string
+    claim, no match, several matches or an inactive match all return None.
+    """
+    value = _claim_value(claims, MATCH_CLAIMS[platform.match_claim])
+    if value is None:
+        return None
+    field = platform.match_user_field
+    lookup = "iexact" if field == "email" else "exact"
+    candidates = list(
+        User.objects.filter(**{f"{field}__{lookup}": value}).exclude(
+            sub__startswith=GHOST_SUB_PREFIX
+        )[:2]
+    )
     if len(candidates) != 1 or not candidates[0].is_active:
         return None
     return candidates[0]

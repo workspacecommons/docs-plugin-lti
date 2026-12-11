@@ -29,6 +29,21 @@ from django.core.signals import setting_changed
 from django.dispatch import receiver
 from django.utils.module_loading import import_string
 
+# The claims of a launch a platform can match its users on: the path of each in
+# the id_token.
+MATCH_CLAIMS = {
+    "email": ("email",),
+    "lis.person_sourcedid": (
+        "https://purl.imsglobal.org/spec/lti/claim/lis",
+        "person_sourcedid",
+    ),
+}
+
+# The fields of the Docs user that claim can be compared with. They are a closed
+# list: matching opens a session as the user found, so it must only rely on a
+# field which identifies one person and which users cannot edit.
+MATCH_USER_FIELDS = ("email", "sub")
+
 
 @dataclass(frozen=True)
 class Platform:  # pylint: disable=too-many-instance-attributes
@@ -51,6 +66,20 @@ class Platform:  # pylint: disable=too-many-instance-attributes
     auto_match_user: bool = False
     ghost_user_per_context: bool = True
     service_account_email: str = ""
+    match_claim: str = "email"
+    match_user_field: str = "email"
+
+    def __post_init__(self):
+        """Refuse an unknown claim or user field, whatever the provider."""
+        for name, allowed in (
+            ("match_claim", tuple(MATCH_CLAIMS)),
+            ("match_user_field", MATCH_USER_FIELDS),
+        ):
+            if getattr(self, name) not in allowed:
+                raise ImproperlyConfigured(
+                    f"LTI platform {self.key!r}: {name} must be one of "
+                    f"{', '.join(allowed)}."
+                )
 
 
 class PlatformProvider(Protocol):
@@ -76,7 +105,8 @@ class SettingsPlatformProvider:
     ``LTI_PLATFORMS`` is a JSON list of platform dicts, each with the fields of
     :class:`Platform` (``key``, ``name``, ``issuer``, ``client_id``,
     ``deployment_ids``, ``auth_login_url``, ``auth_token_url``, ``jwks_url``,
-    ``auto_match_user``, ``ghost_user_per_context``, ``service_account_email``).
+    ``auto_match_user``, ``match_claim``, ``match_user_field``,
+    ``ghost_user_per_context``, ``service_account_email``).
     """
 
     def __init__(self, raw: str | None = None):
@@ -189,6 +219,8 @@ def _validate_platform_entry(entry, index, seen_keys) -> Platform:
         auto_match_user=bool(entry.get("auto_match_user", False)),
         ghost_user_per_context=bool(entry.get("ghost_user_per_context", True)),
         service_account_email=entry.get("service_account_email", ""),
+        match_claim=entry.get("match_claim", "email"),
+        match_user_field=entry.get("match_user_field", "email"),
     )
 
 

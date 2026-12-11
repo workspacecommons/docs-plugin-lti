@@ -35,10 +35,11 @@ group document.
 - **Ghost account linking is a future feature.** A ghost user who later
 wants to be attached to a real Docs account (started from the LMS) cannot
 yet do so.
-- **A match is not confirmed by the Docs user.** Matching trusts the email
-the LMS sends: anyone able to make the LMS send another user's address opens
-Docs as that user. A link confirmed once by the Docs user, after which the
-LMS `sub` is what counts, would remove that trust; it is described in
+- **A match is not confirmed by the Docs user.** Matching trusts the value
+the LMS sends (email or `lis.person_sourcedid`): anyone able to make the LMS
+send another user's value opens Docs as that user. A link confirmed once by
+the Docs user, after which the LMS `sub` is what counts, would remove that
+trust; it is described in
 [architecture](architecture.md#possible-extension-a-link-confirmed-by-the-docs-user)
 but not implemented.
 - **The ghost secret cannot be rotated.** Changing `LTI_GHOST_SUB_SECRET`
@@ -46,7 +47,7 @@ detaches every ghost from what it created. A gradual rotation, renaming each
 ghost at its next launch, is described in
 [architecture](architecture.md#possible-extension-rotating-the-ghost-secret)
 but not implemented.
-- **Users are matched by email only.** The `sub` of a launch is the LMS's own
+- **The LMS `sub` is never matched.** The `sub` of a launch is the LMS's own
 user id (Moodle and Stud.IP both send their internal id), not the subject of
 the identity provider Docs logs in with, even when both share one. Matching it
 against Docs accounts would never succeed, so it is not offered.

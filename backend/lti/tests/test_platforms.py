@@ -190,6 +190,41 @@ def test_booleans_and_optional_fields_round_trip():
     assert platforms == [Platform(**entry)]
 
 
+def test_match_claim_and_user_field_default_to_email():
+    """A platform matches the email claim with the email of the users."""
+    platform = SettingsPlatformProvider(_raw(MINIMAL_PLATFORM)).list_platforms()[0]
+    assert (platform.match_claim, platform.match_user_field) == ("email", "email")
+
+
+def test_match_claim_and_user_field_are_read():
+    """The claim and the user field of the matching come from the entry."""
+    raw = _raw(
+        {
+            **MINIMAL_PLATFORM,
+            "match_claim": "lis.person_sourcedid",
+            "match_user_field": "sub",
+        }
+    )
+    platform = SettingsPlatformProvider(raw).list_platforms()[0]
+    assert platform.match_claim == "lis.person_sourcedid"
+    assert platform.match_user_field == "sub"
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("match_claim", "name"),
+        ("match_claim", None),
+        ("match_user_field", "full_name"),
+        ("match_user_field", ""),
+    ],
+)
+def test_unknown_match_claim_or_user_field_is_refused(name, value):
+    """Only the listed claims and user fields can be matched."""
+    with pytest.raises(ImproperlyConfigured, match=f"{name} must be one of"):
+        SettingsPlatformProvider(_raw({**MINIMAL_PLATFORM, name: value}))
+
+
 def test_get_platform_provider_honours_custom_dotted_path(settings_):
     """`LTI_PLATFORM_PROVIDER` selects an arbitrary importable provider."""
     settings_.LTI_PLATFORM_PROVIDER = "lti.tests.test_platforms.StaticTestProvider"

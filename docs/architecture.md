@@ -76,13 +76,24 @@ Docs resolves the user of a launch with `lti.services.identity.resolve_user`.
 
 ### Matching mode (`auto_match_user=true`)
 
-The `email` claim of the launch must match the email of **exactly one active**
-Docs user, ignoring case. No match, several matches, an inactive match, or a
-missing claim all fall through to the ghost.
+The `match_claim` of the launch must match the `match_user_field` of **exactly
+one active** Docs user. No match, several matches, an inactive match, or a
+missing claim all fall through to the ghost. Ghosts are never matched.
 
-Matching trusts the LMS: whoever controls the email the LMS sends opens Docs
-as the user who owns that address. Only enable it for an LMS whose emails come
-from the institution's directory and cannot be edited by its users.
+| Platform key | Values | Default |
+| --- | --- | --- |
+| `match_claim` | `email`, `lis.person_sourcedid` | `email` |
+| `match_user_field` | `email` (ignoring case), `sub` (exactly) | `email` |
+
+`lis.person_sourcedid` is the `person_sourcedid` of the
+`https://purl.imsglobal.org/spec/lti/claim/lis` claim. It suits `sub` when the
+identity provider of Docs uses that same identifier as the subject of its
+users. Both lists are closed: matching opens a session as the user found, so it
+only relies on values that identify one person.
+
+Matching trusts the LMS: whoever controls the value the LMS sends opens Docs
+as the user it designates. Only enable it for an LMS whose value comes from
+the institution's directory and cannot be edited by its users.
 
 #### Possible extension: a link confirmed by the Docs user
 
@@ -90,15 +101,16 @@ Not implemented. To stop trusting the LMS alone, the first launch that matches
 an account could ask its owner to confirm the link instead of opening the
 session at once:
 
-1. The launch finds the Docs account by email, as today, but opens nothing
+1. The launch finds the Docs account by its matching claim (`match_claim`),
+   as today, but opens nothing
    yet: it shows a screen asking the user to sign in to Docs once (the usual
    OIDC login, in a top-level window since the iframe cannot carry it).
-2. If the signed-in user is the account the email designated, Docs records
+2. If the signed-in user is the account the claim designated, Docs records
    the link: the platform key and the LMS `sub` of the launch, bound to that
    account. A different signed-in user, or a cancelled login, records nothing.
 3. Later launches are matched through that record, the `sub` the LMS signs,
-   and no longer through the email: a changed or forged email cannot redirect
-   them to another account. The account owner, or an administrator, can
+   and no longer through the matching claim: a changed or forged email or
+   identifier cannot redirect them to another account. The account owner, or an administrator, can
    remove the link.
 
 Until the link is confirmed, the launch can run as a ghost, so learners are
@@ -402,7 +414,7 @@ activity yet), which is confined even more: it may only reach its own profile
 of the `lti` app. Every other endpoint of the API gets a 403, also once the
 deep-link settings have expired. Matching trusts the platform for the identity
 of the user (see above): without this, a platform sending another user's email
-in a deep-linking request would get that whole Docs account.
+or identifier in a deep-linking request would get that whole Docs account.
 
 ---
 

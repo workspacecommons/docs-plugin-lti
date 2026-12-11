@@ -389,3 +389,87 @@ def test_ghost_users_for_context_on_a_platform_scoped_to_no_course(make_platform
 
     assert list(ghost_users_for_context(platform, "any-context")) == [ghost]
     assert list(ghost_users_for_context(platform, "")) == [ghost]
+
+
+def _lis_claims(person_sourcedid, **kwargs):
+    """Return the claims of a launch carrying ``lis.person_sourcedid``."""
+    return {
+        **_claims(**kwargs),
+        "https://purl.imsglobal.org/spec/lti/claim/lis": {
+            "person_sourcedid": person_sourcedid
+        },
+    }
+
+
+def test_auto_match_person_sourcedid_on_sub(make_platform):
+    """``lis.person_sourcedid`` can be matched on the Docs ``sub``."""
+    platform = make_platform(
+        auto_match_user=True,
+        match_claim="lis.person_sourcedid",
+        match_user_field="sub",
+    )
+    UserFactory(email="learner@example.com")
+    user = UserFactory(sub="P-12345", email="other@example.com")
+    assert resolve_user(platform, _lis_claims(" P-12345 ")).id == user.id
+
+
+def test_auto_match_person_sourcedid_on_email(make_platform):
+    """The claim and the user field are chosen independently."""
+    platform = make_platform(auto_match_user=True, match_claim="lis.person_sourcedid")
+    user = UserFactory(email="jo@example.org")
+    assert resolve_user(platform, _lis_claims("Jo@Example.org")).id == user.id
+
+
+def test_auto_match_email_claim_on_sub(make_platform):
+    """The email claim can be matched on the Docs ``sub``."""
+    platform = make_platform(auto_match_user=True, match_user_field="sub")
+    user = UserFactory(sub="learner@example.com", email=None)
+    assert resolve_user(platform, _claims()).id == user.id
+
+
+def test_auto_match_sub_is_case_sensitive(make_platform):
+    """A ``sub`` only matches exactly."""
+    platform = make_platform(
+        auto_match_user=True,
+        match_claim="lis.person_sourcedid",
+        match_user_field="sub",
+    )
+    user = UserFactory(sub="P-abc")
+    resolved = resolve_user(platform, _lis_claims("P-ABC"))
+    assert resolved.id != user.id
+    assert resolved.sub.startswith(GHOST_SUB_PREFIX)
+
+
+@pytest.mark.parametrize(
+    "lis",
+    [
+        None,
+        "P-12345",
+        {},
+        {"person_sourcedid": ""},
+        {"person_sourcedid": "  "},
+        {"person_sourcedid": 12345},
+    ],
+)
+def test_auto_match_ignores_an_unusable_person_sourcedid(make_platform, lis):
+    """Without a usable claim, the launch does not fall back to the email."""
+    platform = make_platform(
+        auto_match_user=True,
+        match_claim="lis.person_sourcedid",
+        match_user_field="sub",
+    )
+    UserFactory(sub="12345", email="learner@example.com")
+    claims = {**_claims(), "https://purl.imsglobal.org/spec/lti/claim/lis": lis}
+    assert resolve_user(platform, claims).sub.startswith(GHOST_SUB_PREFIX)
+
+
+def test_auto_match_never_opens_a_ghost(make_platform):
+    """A claim holding the ``sub`` of a ghost does not open its account."""
+    platform = make_platform(
+        auto_match_user=True,
+        match_claim="lis.person_sourcedid",
+        match_user_field="sub",
+    )
+    ghost = resolve_user(platform, _claims(sub="lms-user-A"))
+    resolved = resolve_user(platform, _lis_claims(ghost.sub, sub="lms-user-B"))
+    assert resolved.id != ghost.id

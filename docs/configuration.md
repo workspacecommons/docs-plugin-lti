@@ -53,6 +53,8 @@ LTI_PLATFORMS='[
     "auth_token_url": "https://lms.example.com/mod/lti/token.php",
     "jwks_url": "https://lms.example.com/mod/lti/certs.php",
     "auto_match_user": true,
+    "match_claim": "email",
+    "match_user_field": "email",
     "ghost_user_per_context": true,
     "service_account_email": ""
   }
@@ -71,7 +73,9 @@ Each platform object supports the following fields:
 | `auth_login_url` | yes | The platform's OIDC login initiation URL (see lms-registration). |
 | `auth_token_url` | yes | Unused by Docs directly (reserved; Docs never calls the token endpoint for the standard launch flow) but kept on the dataclass for the deep-linking redirect flow. |
 | `jwks_url` | yes | URL the platform publishes its public signing keys on. |
-| `auto_match_user` | no (default `false`) | When `true`, match the LMS user to the existing Docs user that has the same email (see architecture → User identity). **When omitted or `false`, every LTI user is a ghost** (course-scoped identity) regardless of email/sub, so set it to `true` to let instructors work under their own Docs account (needed to use or duplicate existing documents, and to activate a pasted Docs URL). |
+| `auto_match_user` | no (default `false`) | When `true`, match the LMS user to an existing Docs user, on `match_claim` and `match_user_field` (see architecture → User identity). **When omitted or `false`, every LTI user is a ghost** (course-scoped identity), whatever the launch says, so set it to `true` to let instructors work under their own Docs account (needed to use or duplicate existing documents, and to activate a pasted Docs URL). |
+| `match_claim` | no (default `email`) | With `auto_match_user`, the claim of the launch identifying the user: `email`, or `lis.person_sourcedid` (the identifier of the person in the institution's information system, which an LMS sends only when it has it). |
+| `match_user_field` | no (default `email`) | With `auto_match_user`, the field of the Docs user compared with that claim: `email` (ignoring case), or `sub` (the identifier given by the identity provider of Docs, compared exactly). |
 | `ghost_user_per_context` | no (default `true`) | Whether ghosts are scoped per course (true, one ghost per user per course) or per platform (false, one ghost per user across courses). |
 | `service_account_email` | no (default `""`) | Email of a Docs service account that becomes an `owner` of documents **created or duplicated** through deep linking. Required for ghost instructors to create documents (a ghost cannot be a document owner on its own). |
 

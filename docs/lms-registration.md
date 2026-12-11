@@ -31,8 +31,13 @@ Collect from the Docs side of each environment:
   the LMS tool registration
 - the SaaS/IDP **issuer** and **deployment id** of the course tenant (from the
   LMS)
-- whether to **match users** by email (`auto_match_user=true`): the LMS must
-  then send the `email` claim in the `id_token` it signs.
+- whether to **match users** (`auto_match_user=true`), and on what (see
+  [configuration](configuration.md)): by default on the `email` claim of the
+  `id_token`, or on `lis.person_sourcedid`, the identifier of the person in
+  the institution's information system (`match_claim`), compared with the
+  email or the `sub` of the Docs accounts (`match_user_field`). With `sub`,
+  that identifier must be the subject the identity provider of Docs gives its
+  users.
 
 ---
 
@@ -75,11 +80,19 @@ Collect from the Docs side of each environment:
    client id / deployment id / login / launch / JWKS URLs Moodle just gave
    you.
 
-4. **(Optional) Match users by email.** Moodle only sends the `email` claim
+4. **(Optional) Match users.** To match them by email, the default, note
+   that Moodle only sends the `email` claim
    when the tool shares it: in the tool configuration, under *Privacy*, set
    **Share launcher's email with tool** to *Always*. With *Delegate* it
    depends on each activity, whose default is *Never*. Without the email,
    every user opens Docs as a ghost.
+
+   To match them on the institution's identifier instead, set `match_claim`
+   to `lis.person_sourcedid`: Moodle sends the **ID number** of the user
+   profile in it, at every launch, whatever the privacy settings of the tool.
+   A user whose ID number is empty opens Docs as a ghost. Only rely on it
+   when the ID number comes from the institution's directory and users cannot
+   change it.
 
 5. **Add a Docs activity to a course.** *Turn editing on → Add an activity or
    resource → Docs* (the tool you registered), then **Select content**: the
@@ -156,8 +169,10 @@ Collect from the Docs side of each environment:
    with Stud.IP's issuer, client id, deployment id and its login/launch/JWKS
    URLs (these are the values Docs must trust at launch).
 
-4. **(Optional) Match users by email.** Stud.IP always sends the `email`
-   claim: there is nothing to configure.
+4. **(Optional) Match users.** Stud.IP always sends the `email` claim:
+   matching by email needs nothing more. Before choosing
+   `lis.person_sourcedid`, check with a real launch that your instance sends
+   it.
 
 5. **Add a Docs activity to a course** in the Stud.IP course content:
    - use the content picker to select/create a document, or
@@ -177,8 +192,12 @@ document (see [Course copy](architecture.md#course-copy)).
       returns at least the tool's public key
 - [ ] A platform object in `LTI_PLATFORMS` (or the provider) matches the LMS's
       issuer/client id/deployment id/login/launch/JWKS
-- [ ] With `auto_match_user`, the `email` claim is present in the LMS's
-      `id_token` (Moodle: *Share launcher's email with tool* set to *Always*) (test with a real launch; check the reason code in logs if not)
+- [ ] With `auto_match_user`, the claim named by `match_claim` is present in
+      the LMS's `id_token` (`email`, the default: on Moodle, *Share launcher's
+      email with tool* set to *Always*; `lis.person_sourcedid`: on Moodle, the
+      ID number of the users is filled) and holds the value of the
+      `match_user_field` of their Docs accounts (test with a real launch;
+      check the reason code in logs if not)
 - [ ] The LMS pages are on the origin of its `issuer` or `auth_login_url`, or
       `LTI_FRAME_ANCESTORS` lists them (see
       [who may frame Docs](configuration.md#who-may-frame-docs))

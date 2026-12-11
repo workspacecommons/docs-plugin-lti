@@ -136,7 +136,10 @@ intended instructor is being resolved as a ghost (see "User is a ghost" below).
 
 ### "User is a ghost" when the instructor should be matched
 
-The `email` claim did not match exactly one active Docs user. Check:
+The claim of the launch did not match exactly one active Docs user. With
+`match_claim` set to `lis.person_sourcedid`, check that the LMS sends it and
+that its value is the one held by the `match_user_field` of the account. With
+the default, `email`, check:
 
 - the LMS actually sends the `email` claim in the `id_token`;
 - it is the same address as the Docs account's (case does not matter);
