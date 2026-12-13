@@ -18,7 +18,7 @@ def map_locale_to_language(locale, languages):
     a falsy locale or when neither rule matches, and a code is only ever
     returned when it is one of the given ``languages``.
     """
-    if not locale:
+    if not isinstance(locale, str) or not locale:
         return None
 
     lowered_locale = locale.lower()

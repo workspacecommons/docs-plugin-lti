@@ -289,6 +289,48 @@ def test_activate_refused_when_the_user_was_deleted(owner_setup):
     assert not LtiLink.objects.exists()
 
 
+def test_activate_refused_when_the_user_was_deactivated(owner_setup):
+    """A user deactivated since the activation screen was rendered cannot activate."""
+    _platform, user, _document, token = owner_setup
+    user.is_active = False
+    user.save(update_fields=["is_active"])
+
+    assert (
+        activity_service.activate(
+            token, "handout", platform_provider=get_platform_provider()
+        )
+        is None
+    )
+    assert not LtiLink.objects.exists()
+
+
+def test_activate_refused_when_existing_link_is_inactive(make_platform):
+    """An activation token cannot re-point an activity link switched off by an admin."""
+    platform = make_platform(deployment_ids=["deployment-1"])
+    user = core_factories.UserFactory()
+    old_document = core_factories.DocumentFactory(users=[(user, "owner")])
+    new_document = core_factories.DocumentFactory(users=[(user, "owner")])
+    token = _screen_token(platform, user, old_document)
+    activity_service.activate(
+        token, "collaborative", platform_provider=get_platform_provider()
+    )
+
+    token = _screen_token(platform, user, new_document)
+    link = LtiLink.objects.get()
+    link.is_active = False
+    link.save(update_fields=["is_active"])
+
+    assert (
+        activity_service.activate(
+            token, "handout", platform_provider=get_platform_provider()
+        )
+        is None
+    )
+    link.refresh_from_db()
+    assert link.document == old_document
+    assert not link.is_active
+
+
 def test_activate_administrator_is_accepted(make_platform):
     """An administrator (not only an owner) can activate."""
     platform = make_platform(deployment_ids=["deployment-1"])

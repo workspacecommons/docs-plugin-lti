@@ -44,16 +44,11 @@ from lti.enums import LaunchReason
 from lti.framing import framed_by_platforms
 from lti.platforms import get_platform_provider
 from lti.services.deep_link import build_deep_link_response, get_deep_link_settings
-from lti.services.identity import GHOST_SUB_PREFIX
+from lti.services.identity import is_ghost_user
 
 logger = logging.getLogger(__name__)
 
 User = get_user_model()
-
-
-def is_ghost_user(user):
-    """Return whether ``user`` is an LTI ghost (sub ``lti:...``, no email)."""
-    return bool(getattr(user, "sub", "").startswith(GHOST_SUB_PREFIX))
 
 
 # The deep-link responses are part of the LTI flow shown inside the LMS iframe.

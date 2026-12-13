@@ -139,7 +139,8 @@ def _mapped_launch_language(verified):
     session to render in the LMS language. ``None`` when the claim is absent
     or maps to no language, so Docs keeps its default/profile behaviour.
     """
-    locale = (verified.get(CLAIM_LAUNCH_PRESENTATION) or {}).get("locale")
+    presentation = verified.get(CLAIM_LAUNCH_PRESENTATION)
+    locale = presentation.get("locale") if isinstance(presentation, dict) else None
     return map_locale_to_language(locale, settings.LANGUAGES)
 
 
@@ -681,7 +682,7 @@ class ActivateView(ThrottledViewMixin, View):
             return JsonResponse({"reason": "activation-invalid"}, status=400)
         try:
             body = json.loads(request.body)
-        except json.JSONDecodeError, UnicodeDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             body = None
         token = body.get("token") if isinstance(body, dict) else None
         mode = body.get("mode") if isinstance(body, dict) else None

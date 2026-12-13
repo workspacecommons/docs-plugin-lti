@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
 from core.choices import RoleChoices
 from core.models import Document, User
@@ -99,7 +99,7 @@ def _document_or_none(document_id):
             deleted_at__isnull=True,
             ancestors_deleted_at__isnull=True,
         )
-    except Document.DoesNotExist, ValidationError, ValueError:
+    except (Document.DoesNotExist, ValidationError, ValueError):
         return None
 
 
@@ -212,6 +212,7 @@ def resolve_resource_link_activity(request, claims, platform, user):  # pylint: 
                 deployment_id=deployment_id,
                 document_id=target_document.pk,
                 resource_link_id__isnull=True,
+                is_active=True,
                 created_by=user,
             )
             .order_by("-created_at")
@@ -314,15 +315,15 @@ def _resolve_activation_rights(payload, mode, platform_provider):
         return None
     try:
         user = User.objects.get(pk=payload["user_id"])
-    except User.DoesNotExist, ValidationError, ValueError:
+    except (User.DoesNotExist, ValidationError, ValueError):
         return None
 
     document = _document_or_none(payload["document_id"])
-    if document is None:
-        return None
-    if is_ghost_user(user) or document.get_role(user) not in (
-        RoleChoices.OWNER,
-        RoleChoices.ADMIN,
+    if (
+        document is None
+        or not user.is_active
+        or is_ghost_user(user)
+        or document.get_role(user) not in (RoleChoices.OWNER, RoleChoices.ADMIN)
     ):
         return None
 
@@ -353,22 +354,34 @@ def activate(token, mode, *, platform_provider):
         return None
     platform, user, document = rights
 
-    link, _created = LtiLink.objects.update_or_create(
-        platform_key=payload["platform_key"],
-        deployment_id=payload["deployment_id"],
-        resource_link_id=payload["resource_link_id"],
-        defaults={
-            "document": document,
-            "mode": mode,
-            "source": "url",
-            "created_by": user,
-            "context_id": payload.get("context_id", ""),
-        },
-    )
-    link.refresh_titles(
-        payload.get("context_title", ""), payload.get("resource_link_title", "")
-    )
-    link.save()
+    with transaction.atomic():
+        existing = (
+            LtiLink.objects.select_for_update()
+            .filter(
+                platform_key=payload["platform_key"],
+                deployment_id=payload["deployment_id"],
+                resource_link_id=payload["resource_link_id"],
+            )
+            .first()
+        )
+        if existing is not None and not existing.is_active:
+            return None
+        link, _created = LtiLink.objects.update_or_create(
+            platform_key=payload["platform_key"],
+            deployment_id=payload["deployment_id"],
+            resource_link_id=payload["resource_link_id"],
+            defaults={
+                "document": document,
+                "mode": mode,
+                "source": "url",
+                "created_by": user,
+                "context_id": payload.get("context_id", ""),
+            },
+        )
+        link.refresh_titles(
+            payload.get("context_title", ""), payload.get("resource_link_title", "")
+        )
+        link.save()
     log_launch_outcome(
         LaunchReason.LINK_ACTIVATED,
         platform_key=platform.key,

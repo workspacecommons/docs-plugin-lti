@@ -54,8 +54,8 @@ def _key(platform, kind, value):
     into a new user, so a dedicated secret (``LTI_GHOST_SUB_SECRET``) is used.
     """
     digest = hmac.new(
-        settings.LTI_GHOST_SUB_SECRET.encode("ascii"),
-        f"{platform.key}:{kind}:{value}".encode("ascii"),
+        settings.LTI_GHOST_SUB_SECRET.encode("utf-8"),
+        f"{platform.key}:{kind}:{value}".encode("utf-8"),
         hashlib.sha256,
     ).digest()
     return str(uuid.UUID(bytes=digest[:16]))
