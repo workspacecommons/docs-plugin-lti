@@ -29,6 +29,7 @@ from django.utils.deprecation import MiddlewareMixin
 
 from lti.models import LtiLink
 from lti.platforms import get_platform_provider
+from lti.services.deep_link import DEEP_LINK_SESSION_KEY
 from lti.services.roles import LtiContext, map_lti_role_to_choices, set_lti_context
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,13 @@ class LtiContextMiddleware(MiddlewareMixin):
         Attach the LTI context of the session and the access it grants, or
         end an invalid session.
         """
-        if not request.user.is_authenticated or "lti_context" not in request.session:
+        if not request.user.is_authenticated:
+            return
+        if "lti_context" not in request.session:
+            if DEEP_LINK_SESSION_KEY in request.session:
+                # Confine deep-link sessions away from non-DRF staff/admin surfaces.
+                request.user.is_staff = False
+                request.user.is_superuser = False
             return
         session_context = request.session["lti_context"]
         link = _valid_session_link(session_context)
@@ -77,6 +84,9 @@ class LtiContextMiddleware(MiddlewareMixin):
             )
             logout(request)
             return
+        # Confine LTI sessions away from non-DRF staff/admin surfaces.
+        request.user.is_staff = False
+        request.user.is_superuser = False
         context = LtiContext(
             platform_key=session_context["platform_key"],
             link_id=str(session_context["link_id"]),

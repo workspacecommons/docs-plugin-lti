@@ -844,3 +844,49 @@ def test_invalid_context_logs_the_session_out(make_platform, settings, cause):
     assert client.get("/api/v1.0/users/me/").status_code == 401
     assert "_auth_user_id" not in client.session
     assert "lti_context" not in client.session
+
+
+def test_duplicate_and_cross_subtree_move_are_refused():
+    """An LTI session cannot duplicate into a new root or move outside its subtree."""
+    launched = core_factories.DocumentFactory()
+    child = core_factories.DocumentFactory(parent=launched)
+    sibling_child = core_factories.DocumentFactory(parent=launched)
+    outside = core_factories.DocumentFactory()
+    permission, request = _permission_and_request(str(launched.pk))
+
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="duplicate", pk=str(launched.pk))
+    )
+
+    request.data = {"target_document_id": str(outside.pk), "position": "first-child"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk), "position": "left"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = ["not-a-mapping"]
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk), "position": ["first-child"]}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk), "position": {"bad": 1}}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(child.pk), "position": "first-child"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(launched.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk), "position": "first-child"}
+    assert permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(sibling_child.pk), "position": "left"}
+    assert permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )

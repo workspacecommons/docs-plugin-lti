@@ -32,6 +32,7 @@ nor for the server-to-server endpoints (``content_updated``,
 user.
 """
 
+from collections.abc import Mapping
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -63,12 +64,17 @@ _DENY_ALL_VIEWSETS = {
 _DENY_DOCUMENT_ACTIONS = {
     "list",
     "create",
+    "duplicate",
     "all",
     "search",
     "trashbin",
     "favorite_list",
     "link_configuration",
 }
+
+# Move positions that place the moved document *inside* target_document_id
+# rather than beside it as a sibling (required when target is the launched root).
+_CHILD_MOVE_POSITIONS = frozenset({"first-child", "last-child"})
 
 # Sentinel distinguishing "document not yet resolved" from "resolved to None"
 # in LtiPermission._resolve_document's per-request memoization.
@@ -140,7 +146,10 @@ class LtiPermission(permissions.BasePermission):
             and view.action is not None
             and "pk" in view.kwargs
         ):
-            return self._document_id_in_subtree(view.kwargs["pk"], context)
+            return self._document_id_in_subtree(view.kwargs["pk"], context) and (
+                view.action != "move"
+                or self._move_stays_in_subtree(request, view, context)
+            )
 
         # For the nested viewsets (threads, comments) the parent document id
         # is in the URL as ``resource_id``. Refuse when that document lies
@@ -220,6 +229,21 @@ class LtiPermission(permissions.BasePermission):
         if launched is None:
             return False
         return document.path.startswith(launched.path)
+
+    def _move_stays_in_subtree(self, request, view, context):
+        """Keep DocumentViewSet.move destinations inside the launched subtree."""
+        if str(view.kwargs["pk"]) == str(context.document_id):
+            return False
+        data = getattr(request, "data", None)
+        if not isinstance(data, Mapping):
+            return False
+        target_id = data.get("target_document_id")
+        if not target_id or not self._document_id_in_subtree(target_id, context):
+            return False
+        if str(target_id) == str(context.document_id):
+            position = data.get("position")
+            return isinstance(position, str) and position in _CHILD_MOVE_POSITIONS
+        return True
 
     def _document_id_in_subtree(self, document_id, context):
         """Resolve a document by id and test subtree membership; fail closed."""

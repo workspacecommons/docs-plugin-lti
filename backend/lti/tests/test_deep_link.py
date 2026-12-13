@@ -235,8 +235,8 @@ class TestDeepLinkSessionStorage:
         assert get_deep_link_settings(request) is None
         assert is_deep_link_session(request) is False
 
-    def test_expired_settings_return_none_and_are_cleared(self):
-        """Expired settings return none and are cleared."""
+    def test_expired_settings_return_none_and_keep_confinement_key(self):
+        """Expired settings return none while leaving the confinement key in session."""
         request = _FakeRequest()
         request.session[DEEP_LINK_SESSION_KEY] = {
             "return_url": "https://x.example.com/ret",
@@ -244,7 +244,7 @@ class TestDeepLinkSessionStorage:
         }
 
         assert get_deep_link_settings(request) is None
-        assert DEEP_LINK_SESSION_KEY not in request.session
+        assert DEEP_LINK_SESSION_KEY in request.session
 
 
 class _FakeDLRequest:
@@ -617,6 +617,8 @@ class TestDeepLinkSessionConfinement:
         session[DEEP_LINK_SESSION_KEY]["expires_at"] = "2020-01-01T00:00:00+00:00"
         session.save()
 
+        # Even after hitting the deep-link API (403), the session stays confined.
+        assert client.get(reverse("lti:deep-link-documents")).status_code == 403
         assert client.get(f"/api/v1.0/documents/{document.pk}/").status_code == 403
 
     def test_a_regular_session_is_not_affected(self):

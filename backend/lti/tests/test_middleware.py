@@ -261,3 +261,24 @@ def test_middleware_malformed_link_id_fails_closed(make_platform):
     request = _make_request(user, context)
     _process(request)
     _assert_logged_out(request)
+
+
+def test_middleware_strips_staff_and_superuser_flags_for_lti_sessions(make_platform):
+    """LTI sessions never retain Django staff/superuser access to non-DRF /admin/."""
+    platform = make_platform()
+    link = LtiLinkFactory(platform_key=platform.key)
+    admin_user = core_factories.UserFactory(is_staff=True, is_superuser=True)
+    request = _make_request(
+        admin_user, _session_context(link, platform_key=platform.key)
+    )
+    _process(request)
+    assert get_lti_context(request.user) is not None
+    assert request.user.is_staff is False
+    assert request.user.is_superuser is False
+
+    deep_link_user = core_factories.UserFactory(is_staff=True, is_superuser=True)
+    dl_request = _make_request(deep_link_user, None)
+    dl_request.session["lti_deep_link"] = {"return_url": "https://lms.example.com/ret"}
+    _process(dl_request)
+    assert dl_request.user.is_staff is False
+    assert dl_request.user.is_superuser is False
