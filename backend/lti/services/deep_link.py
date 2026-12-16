@@ -116,7 +116,7 @@ def get_deep_link_settings(request):
     Docs session.
     """
     settings_dict = request.session.get(DEEP_LINK_SESSION_KEY)
-    if not settings_dict:
+    if not isinstance(settings_dict, dict) or not settings_dict:
         return None
     expires_at = settings_dict.get("expires_at")
     if expires_at:

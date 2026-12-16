@@ -866,6 +866,15 @@ def test_duplicate_and_cross_subtree_move_are_refused():
     assert not permission.has_permission(
         request, _view("DocumentViewSet", action="move", pk=str(child.pk))
     )
+    # Non-canonical UUID representations (hex / uppercase) must resolve to the same root.
+    request.data = {"target_document_id": launched.pk.hex, "position": "left"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk).upper(), "position": "right"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
     request.data = ["not-a-mapping"]
     assert not permission.has_permission(
         request, _view("DocumentViewSet", action="move", pk=str(child.pk))
@@ -882,7 +891,14 @@ def test_duplicate_and_cross_subtree_move_are_refused():
     assert not permission.has_permission(
         request, _view("DocumentViewSet", action="move", pk=str(launched.pk))
     )
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=launched.pk.hex)
+    )
     request.data = {"target_document_id": str(launched.pk), "position": "first-child"}
+    assert permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk)}
     assert permission.has_permission(
         request, _view("DocumentViewSet", action="move", pk=str(child.pk))
     )

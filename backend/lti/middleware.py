@@ -70,11 +70,25 @@ class LtiContextMiddleware(MiddlewareMixin):
         """
         if not request.user.is_authenticated:
             return
-        if "lti_context" not in request.session:
-            if DEEP_LINK_SESSION_KEY in request.session:
-                # Confine deep-link sessions away from non-DRF staff/admin surfaces.
-                request.user.is_staff = False
-                request.user.is_superuser = False
+        has_lti_context = "lti_context" in request.session
+        has_deep_link = DEEP_LINK_SESSION_KEY in request.session
+        if not has_lti_context and not has_deep_link:
+            return
+        if has_lti_context and has_deep_link:
+            logger.info(
+                "LTI session of user %s ended: conflicting resource-link and deep-link keys",
+                request.user.pk,
+            )
+            logout(request)
+            return
+        if request.user.is_staff or request.user.is_superuser:
+            logger.info(
+                "LTI session of user %s ended: staff/superuser accounts are not allowed",
+                request.user.pk,
+            )
+            logout(request)
+            return
+        if not has_lti_context:
             return
         session_context = request.session["lti_context"]
         link = _valid_session_link(session_context)
@@ -84,9 +98,6 @@ class LtiContextMiddleware(MiddlewareMixin):
             )
             logout(request)
             return
-        # Confine LTI sessions away from non-DRF staff/admin surfaces.
-        request.user.is_staff = False
-        request.user.is_superuser = False
         context = LtiContext(
             platform_key=session_context["platform_key"],
             link_id=str(session_context["link_id"]),

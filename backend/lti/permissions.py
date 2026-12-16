@@ -232,16 +232,29 @@ class LtiPermission(permissions.BasePermission):
 
     def _move_stays_in_subtree(self, request, view, context):
         """Keep DocumentViewSet.move destinations inside the launched subtree."""
-        if str(view.kwargs["pk"]) == str(context.document_id):
+        launched = self._resolve_document(context)
+        if launched is None:
+            return False
+        try:
+            source = Document.objects.only("path").get(pk=view.kwargs["pk"])
+        except Document.DoesNotExist, ValidationError, ValueError:
+            return False
+        if source.pk == launched.pk:
             return False
         data = getattr(request, "data", None)
         if not isinstance(data, Mapping):
             return False
         target_id = data.get("target_document_id")
-        if not target_id or not self._document_id_in_subtree(target_id, context):
+        if not target_id:
             return False
-        if str(target_id) == str(context.document_id):
-            position = data.get("position")
+        try:
+            target = Document.objects.only("path").get(pk=target_id)
+        except Document.DoesNotExist, ValidationError, ValueError:
+            return False
+        if not self._document_in_subtree(target, context):
+            return False
+        if target.pk == launched.pk:
+            position = data["position"] if "position" in data else "first-child"
             return isinstance(position, str) and position in _CHILD_MOVE_POSITIONS
         return True
 
