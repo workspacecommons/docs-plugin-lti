@@ -39,3 +39,5 @@ def test_no_match_returns_none():
     assert map_locale_to_language("zh-CN", LANGUAGES) is None
     assert map_locale_to_language("", LANGUAGES) is None
     assert map_locale_to_language(None, LANGUAGES) is None
+    assert map_locale_to_language(42, LANGUAGES) is None
+    assert map_locale_to_language(["fr"], LANGUAGES) is None

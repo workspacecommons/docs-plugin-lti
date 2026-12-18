@@ -689,6 +689,21 @@ class TestDeepLinkDocumentsEndpoint:
         titles = {item["title"] for item in response.data["results"]}
         assert titles == {"Owned root", "Administrated root"}
 
+    def test_lists_documents_for_matched_user_with_null_sub(self, make_platform):
+        """A matched Docs user whose ``sub`` is null is not treated as a ghost or crash."""
+        platform = make_platform()
+        user = core_factories.UserFactory(sub=None)
+        core_factories.DocumentFactory(
+            title="Null-sub owned root", users=[(user, RoleChoices.OWNER)]
+        )
+        client = _set_deep_link_session(APIClient(), user, platform)
+
+        response = client.get(self._url())
+
+        assert response.status_code == 200
+        titles = [item["title"] for item in response.data["results"]]
+        assert titles == ["Null-sub owned root"]
+
     def test_filters_by_title_query(self, make_platform):
         """Filters by title query."""
         platform = make_platform()

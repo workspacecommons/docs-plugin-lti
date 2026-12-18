@@ -73,6 +73,7 @@ from lti.services.launch import (
     effective_lti_role,
     find_platform,
     get_storage_target,
+    is_valid_utf8_str,
     store_nonce,
     store_state,
     store_storage_target,
@@ -139,7 +140,8 @@ def _mapped_launch_language(verified):
     session to render in the LMS language. ``None`` when the claim is absent
     or maps to no language, so Docs keeps its default/profile behaviour.
     """
-    locale = (verified.get(CLAIM_LAUNCH_PRESENTATION) or {}).get("locale")
+    presentation = verified.get(CLAIM_LAUNCH_PRESENTATION)
+    locale = presentation.get("locale") if isinstance(presentation, dict) else None
     return map_locale_to_language(locale, settings.LANGUAGES)
 
 
@@ -474,9 +476,16 @@ class LaunchView(ThrottledViewMixin, View):
             )
 
         message_type = verified.get(CLAIM_MESSAGE_TYPE)
-        if message_type == DEEP_LINKING_MESSAGE_TYPE:
-            return self._process_deep_link(request, platform, verified)
-        return self._process_resource_link_launch(request, platform, verified)
+        try:
+            if message_type == DEEP_LINKING_MESSAGE_TYPE:
+                return self._process_deep_link(request, platform, verified)
+            return self._process_resource_link_launch(request, platform, verified)
+        except LaunchError as error:
+            return self._refuse(
+                request,
+                error.reason,
+                platform_id=error.platform_id,
+            )
 
     def _process_resource_link_launch(self, request, platform, verified):
         """
@@ -491,17 +500,9 @@ class LaunchView(ThrottledViewMixin, View):
         """
         user = identity.resolve_user(platform, verified)
         lti_role = effective_lti_role(verified)
-
-        try:
-            outcome = activity_service.resolve_resource_link_activity(
-                request, verified, platform, user
-            )
-        except LaunchError as error:
-            return self._refuse(
-                request,
-                error.reason,
-                platform_id=error.platform_id,
-            )
+        outcome = activity_service.resolve_resource_link_activity(
+            request, verified, platform, user
+        )
 
         status = outcome["status"]
         if status == "resolved":
@@ -681,7 +682,7 @@ class ActivateView(ThrottledViewMixin, View):
             return JsonResponse({"reason": "activation-invalid"}, status=400)
         try:
             body = json.loads(request.body)
-        except json.JSONDecodeError, UnicodeDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             body = None
         token = body.get("token") if isinstance(body, dict) else None
         mode = body.get("mode") if isinstance(body, dict) else None
@@ -689,7 +690,7 @@ class ActivateView(ThrottledViewMixin, View):
             activity_service.activate(
                 token, mode, platform_provider=get_platform_provider()
             )
-            if token
+            if is_valid_utf8_str(token) and token
             else None
         )
         if result is None:

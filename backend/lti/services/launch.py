@@ -285,7 +285,7 @@ def verify_id_token(id_token, platform):
     # Single-use nonce: it was stored by the login view for this launch and
     # is deleted here on first use (replay is refused).
     nonce = claims.get("nonce")
-    if not nonce:
+    if not is_valid_utf8_str(nonce) or not nonce:
         raise LaunchError(LaunchReason.NONCE_MISSING, platform_id=str(platform.key))
     if not consume_nonce(nonce):
         raise LaunchError(LaunchReason.NONCE_REUSED, platform_id=str(platform.key))
@@ -315,22 +315,55 @@ def verify_id_token(id_token, platform):
     return claims
 
 
+# Maximum length of ``LtiLink.resource_link_id`` (matches the model CharField).
+_MAX_RESOURCE_LINK_ID_LENGTH = 255
+
+
+def is_valid_utf8_str(value):
+    """Return whether ``value`` is a ``str`` without NUL bytes that encodes as UTF-8."""
+    if not isinstance(value, str) or "\x00" in value:
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _verify_message_claims(claims, platform, message_type):
     """
     Validate the subject/roles and message-type-specific claims.
 
-    Raises :class:`LaunchError` (``INVALID_CLAIMS`` for a missing subject or
-    roles, or ``DEEP_LINK_SETTINGS_MISSING`` when a deep-linking request
-    carries no usable ``deep_link_return_url``).
+    Raises :class:`LaunchError` (``INVALID_CLAIMS`` for a missing/malformed
+    subject, context, resource link, or roles, or ``DEEP_LINK_SETTINGS_MISSING``
+    when a deep-linking request carries no usable ``deep_link_return_url``).
     """
     sub = claims.get("sub")
-    roles = claims.get(CLAIM_ROLES)
-    if not sub or not roles:
+    if not is_valid_utf8_str(sub) or not sub or not effective_lti_role(claims):
         raise LaunchError(LaunchReason.INVALID_CLAIMS, platform_id=str(platform.key))
 
+    context = claims.get(CLAIM_CONTEXT)
+    if context is not None:
+        if not isinstance(context, dict):
+            raise LaunchError(
+                LaunchReason.INVALID_CLAIMS, platform_id=str(platform.key)
+            )
+        context_id = context.get("id")
+        if context_id is not None and not is_valid_utf8_str(context_id):
+            raise LaunchError(
+                LaunchReason.INVALID_CLAIMS, platform_id=str(platform.key)
+            )
+
     if message_type == RESOURCE_LINK_MESSAGE_TYPE:
-        resource_link = claims.get(CLAIM_RESOURCE_LINK) or {}
-        if not isinstance(resource_link, dict) or not resource_link.get("id"):
+        resource_link = claims.get(CLAIM_RESOURCE_LINK)
+        resource_link_id = (
+            resource_link.get("id") if isinstance(resource_link, dict) else None
+        )
+        if (
+            not is_valid_utf8_str(resource_link_id)
+            or not resource_link_id
+            or len(resource_link_id) > _MAX_RESOURCE_LINK_ID_LENGTH
+        ):
             raise LaunchError(
                 LaunchReason.INVALID_CLAIMS, platform_id=str(platform.key)
             )
@@ -363,7 +396,7 @@ def effective_lti_role(claims):
         roles = [roles]
     if not isinstance(roles, list):
         return ""
-    roles = [role for role in roles if isinstance(role, str) and role]
+    roles = [role for role in roles if is_valid_utf8_str(role) and role]
     for role in roles:
         if is_instructor_role(role):
             return role

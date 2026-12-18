@@ -208,7 +208,7 @@ class LtiPermission(permissions.BasePermission):
             return self._lti_document
         try:
             document = Document.objects.only("path").get(pk=context.document_id)
-        except Document.DoesNotExist, ValidationError, ValueError:
+        except (Document.DoesNotExist, ValidationError, ValueError):
             self._lti_document = None
             return None
         self._lti_document = document
@@ -225,7 +225,7 @@ class LtiPermission(permissions.BasePermission):
         """Resolve a document by id and test subtree membership; fail closed."""
         try:
             document = Document.objects.only("path").get(pk=document_id)
-        except Document.DoesNotExist, ValidationError, ValueError:
+        except (Document.DoesNotExist, ValidationError, ValueError):
             return False
         return self._document_in_subtree(document, context)
 
@@ -247,12 +247,12 @@ class LtiPermission(permissions.BasePermission):
             if match is None:
                 return True
             document_id = match.groupdict()["pk"]
-        except ValueError, AttributeError, KeyError:
+        except (ValueError, AttributeError, KeyError):
             return True
 
         try:
             document = Document.objects.only("path").get(pk=document_id)
-        except Document.DoesNotExist, ValidationError, ValueError:
+        except (Document.DoesNotExist, ValidationError, ValueError):
             return True
 
         return self._document_in_subtree(document, context)

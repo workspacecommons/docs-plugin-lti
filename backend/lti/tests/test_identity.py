@@ -25,7 +25,7 @@ from lti.services.identity import (
     ghost_users_for_platform,
     resolve_user,
 )
-from lti.services.launch import CLAIM_CONTEXT
+from lti.services.launch import CLAIM_CONTEXT, LaunchError
 
 # ``^lti:<platform uuid>:<context uuid|->:<user uuid>$`` per the
 # OVERRIDE's documented format.
@@ -473,3 +473,47 @@ def test_auto_match_never_opens_a_ghost(make_platform):
     ghost = resolve_user(platform, _claims(sub="lms-user-A"))
     resolved = resolve_user(platform, _lis_claims(ghost.sub, sub="lms-user-B"))
     assert resolved.id != ghost.id
+
+
+def test_non_ascii_subject_and_context_resolve_ghost_deterministically(make_platform):
+    """Non-ASCII LMS subjects and context ids hash cleanly with UTF-8."""
+    platform = make_platform(auto_match_user=False)
+    claims = _claims(sub="élève-éàü", context_id="cours-日本語")
+    first = resolve_user(platform, claims)
+    second = resolve_user(platform, claims)
+    assert first.id == second.id
+    assert _GHOST_SUB_RE.match(first.sub), first.sub
+
+
+def test_inactive_existing_ghost_raises_launch_error(make_platform):
+    """A ghost deactivated by an administrator is refused instead of logged in."""
+    platform = make_platform(auto_match_user=False)
+    claims = _claims(sub="deactivated-ghost", context_id="course-1")
+    ghost = resolve_user(platform, claims)
+    ghost.is_active = False
+    ghost.save(update_fields=["is_active"])
+
+    with pytest.raises(LaunchError) as exc_info:
+        resolve_user(platform, claims)
+    assert exc_info.value.reason.name == "INVALID_CLAIMS"
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "expected_name"),
+    [
+        ("A" * 150, "A" * 100),
+        ("\ud800", ""),
+        ("bad\x00name", ""),
+        (["not-a-string"], ""),
+    ],
+)
+def test_ghost_name_is_bounded_and_sanitized(make_platform, raw_name, expected_name):
+    """Overlong, non-string, surrogate, or NUL ``name`` claims never fail ghost creation."""
+    platform = make_platform(auto_match_user=False)
+    user = resolve_user(
+        platform,
+        _claims(
+            sub=f"ghost-{expected_name}-{type(raw_name).__name__}", full_name=raw_name
+        ),
+    )
+    assert user.full_name == expected_name
