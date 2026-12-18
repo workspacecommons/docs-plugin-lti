@@ -28,6 +28,7 @@ from core import factories as core_factories
 
 from lti.factories import LtiLinkFactory
 from lti.middleware import LtiContextMiddleware
+from lti.services.deep_link import DEEP_LINK_SESSION_KEY
 from lti.services.roles import get_lti_context
 
 pytestmark = pytest.mark.django_db
@@ -261,3 +262,107 @@ def test_middleware_malformed_link_id_fails_closed(make_platform):
     request = _make_request(user, context)
     _process(request)
     _assert_logged_out(request)
+
+
+@pytest.mark.parametrize(
+    ("is_staff", "is_superuser"),
+    [
+        (True, False),
+        (False, True),
+        (True, True),
+    ],
+)
+def test_middleware_logs_out_staff_and_superuser_lti_sessions_without_mutating_user(
+    make_platform, is_staff, is_superuser
+):
+    """LTI sessions belonging to staff/superuser accounts are ended without mutating flags."""
+    platform = make_platform()
+    link = LtiLinkFactory(platform_key=platform.key)
+    admin_user = core_factories.UserFactory(
+        is_staff=is_staff, is_superuser=is_superuser
+    )
+    request = _make_request(
+        admin_user, _session_context(link, platform_key=platform.key)
+    )
+    _process(request)
+    _assert_logged_out(request)
+    # The User instance was never mutated (a subsequent save() cannot demote them).
+    assert admin_user.is_staff is is_staff
+    assert admin_user.is_superuser is is_superuser
+    admin_user.save()
+    admin_user.refresh_from_db()
+    assert admin_user.is_staff is is_staff
+    assert admin_user.is_superuser is is_superuser
+
+    deep_link_user = core_factories.UserFactory(
+        is_staff=is_staff, is_superuser=is_superuser
+    )
+    dl_request = _make_request(deep_link_user, None)
+    dl_request.session[DEEP_LINK_SESSION_KEY] = {
+        "return_url": "https://lms.example.com/ret"
+    }
+    _process(dl_request)
+    _assert_logged_out(dl_request)
+    assert DEEP_LINK_SESSION_KEY not in dl_request.session
+    assert deep_link_user.is_staff is is_staff
+    assert deep_link_user.is_superuser is is_superuser
+
+
+def test_middleware_logs_out_session_carrying_both_lti_keys(make_platform):
+    """A session holding both lti_context and deep-link keys fails closed."""
+    platform = make_platform()
+    link = LtiLinkFactory(platform_key=platform.key)
+    user = core_factories.UserFactory()
+    request = _make_request(user, _session_context(link, platform_key=platform.key))
+    request.session[DEEP_LINK_SESSION_KEY] = {
+        "return_url": "https://lms.example.com/ret"
+    }
+    _process(request)
+    _assert_logged_out(request)
+    assert DEEP_LINK_SESSION_KEY not in request.session
+
+
+def test_middleware_clears_handoff_none_deep_link_tombstone(make_platform):
+    """
+    A hand-off writes ``DEEP_LINK_SESSION_KEY: None`` to clear an older picker
+    session in the first-party tab; the middleware attaches ``lti_context`` and
+    drops the ``None`` tombstone rather than treating it as a dual-key conflict.
+    """
+    platform = make_platform()
+    link = LtiLinkFactory(platform_key=platform.key)
+    user = core_factories.UserFactory()
+    request = _make_request(user, _session_context(link, platform_key=platform.key))
+    request.session[DEEP_LINK_SESSION_KEY] = None
+    _process(request)
+    context = get_lti_context(request.user)
+    assert context is not None
+    assert context.document_id == str(link.document_id)
+    assert DEEP_LINK_SESSION_KEY not in request.session
+
+
+def test_middleware_logs_out_none_lti_context_and_inactive_user(make_platform):
+    """A ``None`` ``lti_context`` or an inactive user still fails closed."""
+    user = core_factories.UserFactory()
+    none_request = _make_request(user, None)
+    none_request.session["lti_context"] = None
+    _process(none_request)
+    _assert_logged_out(none_request)
+
+    platform = make_platform()
+    link = LtiLinkFactory(platform_key=platform.key)
+    inactive = core_factories.UserFactory(is_active=False)
+    inactive_request = _make_request(
+        inactive, _session_context(link, platform_key=platform.key)
+    )
+    _process(inactive_request)
+    _assert_logged_out(inactive_request)
+
+
+def test_middleware_leaves_regular_staff_session_untouched():
+    """Ordinary non-LTI sessions of staff/superuser accounts are never affected."""
+    admin_user = core_factories.UserFactory(is_staff=True, is_superuser=True)
+    request = _make_request(admin_user, None)
+    _process(request)
+    assert request.user == admin_user
+    assert request.user.is_staff is True
+    assert request.user.is_superuser is True

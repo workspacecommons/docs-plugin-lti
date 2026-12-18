@@ -24,6 +24,7 @@ import re
 import uuid
 from datetime import timedelta
 from unittest import mock
+from urllib.parse import parse_qs, urlparse
 
 from django.core.cache import cache
 from django.urls import reverse
@@ -55,12 +56,14 @@ from lti.services.deep_link import (
 )
 from lti.services.launch import (
     CLAIM_LAUNCH_PRESENTATION,
+    CLAIM_TARGET_LINK_URI,
     NONCE_CACHE_PREFIX,
     NONCE_CACHE_TTL,
     STATE_CACHE_PREFIX,
     STATE_CACHE_TTL,
 )
 from lti.tests import fixtures
+from lti.views import LAUNCH_LANGUAGE_SESSION_KEY
 
 pytestmark = pytest.mark.django_db
 
@@ -235,8 +238,8 @@ class TestDeepLinkSessionStorage:
         assert get_deep_link_settings(request) is None
         assert is_deep_link_session(request) is False
 
-    def test_expired_settings_return_none_and_are_cleared(self):
-        """Expired settings return none and are cleared."""
+    def test_expired_settings_return_none_and_keep_confinement_key(self):
+        """Expired settings return none while leaving the confinement key in session."""
         request = _FakeRequest()
         request.session[DEEP_LINK_SESSION_KEY] = {
             "return_url": "https://x.example.com/ret",
@@ -244,7 +247,7 @@ class TestDeepLinkSessionStorage:
         }
 
         assert get_deep_link_settings(request) is None
-        assert DEEP_LINK_SESSION_KEY not in request.session
+        assert DEEP_LINK_SESSION_KEY in request.session
 
 
 class _FakeDLRequest:
@@ -617,6 +620,8 @@ class TestDeepLinkSessionConfinement:
         session[DEEP_LINK_SESSION_KEY]["expires_at"] = "2020-01-01T00:00:00+00:00"
         session.save()
 
+        # Even after hitting the deep-link API (403), the session stays confined.
+        assert client.get(reverse("lti:deep-link-documents")).status_code == 403
         assert client.get(f"/api/v1.0/documents/{document.pk}/").status_code == 403
 
     def test_a_regular_session_is_not_affected(self):
@@ -629,6 +634,112 @@ class TestDeepLinkSessionConfinement:
         client.force_login(user)
 
         assert client.get(f"/api/v1.0/documents/{document.pk}/").status_code == 200
+
+    def test_new_tab_handoff_clears_existing_deep_link_session(self, make_platform):
+        """
+        Exchanging a new-tab hand-off code in a first-party tab that still holds
+        an earlier deep-link picker session clears ``lti_deep_link`` instead of
+        signing the user out on the next request.
+        """
+        platform = make_platform(deployment_ids=["deployment-1"])
+        user = core_factories.UserFactory()
+        document = core_factories.DocumentFactory(
+            link_reach="restricted", users=[(user, RoleChoices.OWNER)]
+        )
+        other_doc = core_factories.DocumentFactory(
+            link_reach="restricted", users=[(user, RoleChoices.OWNER)]
+        )
+        link = LtiLinkFactory(
+            platform_key=platform.key,
+            deployment_id="deployment-1",
+            resource_link_id="resource-link-1",
+            document=document,
+            created_by=user,
+        )
+        tab, frame = APIClient(), APIClient()
+
+        # First-party tab opens the deep-link content picker.
+        picker_nonce, picker_state = uuid.uuid4().hex, uuid.uuid4().hex
+        _prime_launch(nonce=picker_nonce, state=picker_state)
+        picker_token = fixtures.build_id_token(
+            issuer=platform.issuer,
+            audience=platform.client_id,
+            nonce=picker_nonce,
+            deployment_id="deployment-1",
+            lti_role=INSTRUCTOR_ROLE,
+            message_type=DEEP_LINKING_MESSAGE_TYPE,
+            **{CLAIM_DEEP_LINKING_SETTINGS: _deep_link_settings_claim()},
+        )
+        with (
+            _mock_platform_jwks(platform),
+            mock.patch("lti.services.identity.resolve_user", return_value=user),
+        ):
+            assert (
+                _launch_request(tab, picker_token, state=picker_state).status_code
+                == 302
+            )
+        assert DEEP_LINK_SESSION_KEY in tab.session
+
+        # LMS iframe launches the activity and produces a new-tab hand-off code.
+        launch_nonce, launch_state = uuid.uuid4().hex, uuid.uuid4().hex
+        _prime_launch(nonce=launch_nonce, state=launch_state)
+        launch_token = fixtures.build_id_token(
+            issuer=platform.issuer,
+            audience=platform.client_id,
+            nonce=launch_nonce,
+            deployment_id="deployment-1",
+            lti_role=INSTRUCTOR_ROLE,
+            **{CLAIM_TARGET_LINK_URI: f"http://testserver/docs/{document.pk}/"},
+        )
+        with (
+            _mock_platform_jwks(platform),
+            mock.patch("lti.services.identity.resolve_user", return_value=user),
+        ):
+            response = _launch_request(frame, launch_token, state=launch_state)
+        assert response.status_code == 302
+
+        code = parse_qs(urlparse(response.url).fragment)["code"][0]
+        exchange = tab.post(
+            "/api/v1.0/embedded/session/", {"code": code}, format="json"
+        )
+        assert exchange.status_code == 200
+        assert tab.get(f"/api/v1.0/documents/{document.pk}/").status_code == 200
+        assert tab.get(f"/api/v1.0/documents/{other_doc.pk}/").status_code == 403
+        assert DEEP_LINK_SESSION_KEY not in tab.session
+        assert tab.session["lti_context"]["link_id"] == str(link.pk)
+        assert tab.session["lti_context"]["document_id"] == str(document.pk)
+        assert tab.session["lti_context"]["platform_key"] == platform.key
+
+    def test_deep_link_launch_keeps_pending_activation_language(self, make_platform):
+        """
+        Opening a content picker does not erase a launch language stored on the
+        session by a still-open activation screen.
+        """
+        platform = make_platform(deployment_ids=["deployment-1"])
+        user = core_factories.UserFactory()
+        client = APIClient()
+        session = client.session
+        session[LAUNCH_LANGUAGE_SESSION_KEY] = "de-de"
+        session.save()
+
+        nonce, state = uuid.uuid4().hex, uuid.uuid4().hex
+        _prime_launch(nonce=nonce, state=state)
+        token = fixtures.build_id_token(
+            issuer=platform.issuer,
+            audience=platform.client_id,
+            nonce=nonce,
+            deployment_id="deployment-1",
+            lti_role=INSTRUCTOR_ROLE,
+            message_type=DEEP_LINKING_MESSAGE_TYPE,
+            **{CLAIM_DEEP_LINKING_SETTINGS: _deep_link_settings_claim()},
+        )
+        with (
+            _mock_platform_jwks(platform),
+            mock.patch("lti.services.identity.resolve_user", return_value=user),
+        ):
+            response = _launch_request(client, token, state=state)
+        assert response.status_code == 302
+        assert client.session.get(LAUNCH_LANGUAGE_SESSION_KEY) == "de-de"
 
 
 class TestDeepLinkDocumentsEndpoint:

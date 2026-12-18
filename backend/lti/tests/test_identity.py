@@ -473,3 +473,37 @@ def test_auto_match_never_opens_a_ghost(make_platform):
     ghost = resolve_user(platform, _claims(sub="lms-user-A"))
     resolved = resolve_user(platform, _lis_claims(ghost.sub, sub="lms-user-B"))
     assert resolved.id != ghost.id
+
+
+@pytest.mark.parametrize(
+    ("is_staff", "is_superuser"),
+    [
+        (True, False),
+        (False, True),
+        (True, True),
+    ],
+)
+def test_auto_match_forbids_staff_and_superuser_accounts(
+    make_platform, caplog, is_staff, is_superuser
+):
+    """Staff and superuser Docs accounts are never matched to LTI launches."""
+    platform = make_platform(auto_match_user=True)
+    privileged = UserFactory(
+        email="admin@example.com",
+        is_staff=is_staff,
+        is_superuser=is_superuser,
+    )
+    with caplog.at_level("WARNING", logger="lti.services.identity"):
+        resolved = resolve_user(
+            platform, _claims(sub="lms-admin", email="admin@example.com")
+        )
+    assert resolved.id != privileged.id
+    _assert_ghost_sub_structure(resolved, platform, "context-1", "lms-admin")
+    assert resolved.is_staff is False
+    assert resolved.is_superuser is False
+    privileged.refresh_from_db()
+    assert privileged.is_staff is is_staff
+    assert privileged.is_superuser is is_superuser
+    assert str(privileged.pk) in caplog.text
+    assert platform.key in caplog.text
+    assert "admin@example.com" not in caplog.text

@@ -59,6 +59,7 @@ from lti.platforms import get_platform_provider
 from lti.services import activity as activity_service
 from lti.services import identity
 from lti.services.deep_link import (
+    DEEP_LINK_SESSION_KEY,
     extract_deep_link_settings,
     store_deep_link_settings,
 )
@@ -206,6 +207,7 @@ def finish_resource_link_launch(  # noqa: PLR0913,PLR0917  # pylint: disable=too
     if language is _CALLER_HAS_NO_LANGUAGE:
         language = request.session.pop(LAUNCH_LANGUAGE_SESSION_KEY, None)
     login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    request.session.pop(DEEP_LINK_SESSION_KEY, None)
     request.session["lti_context"] = {
         "platform_key": platform.key,
         "link_id": str(link.id),
@@ -233,6 +235,7 @@ def finish_resource_link_launch(  # noqa: PLR0913,PLR0917  # pylint: disable=too
         user,
         {
             "lti_context": request.session["lti_context"],
+            DEEP_LINK_SESSION_KEY: None,
             embedding.EMBEDDED_SESSION_KEY: request.session[
                 embedding.EMBEDDED_SESSION_KEY
             ],
@@ -593,10 +596,11 @@ class LaunchView(ThrottledViewMixin, View):
         The instructor is then sent to the deep-link picker, the frontend page
         of the ``lti`` plugin.
         """
+        settings_dict = extract_deep_link_settings(verified)
         user = identity.resolve_user(platform, verified)
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+        request.session.pop("lti_context", None)
 
-        settings_dict = extract_deep_link_settings(verified)
         # Retain the token fields the response JWT must echo, so the signed
         # response can be built later without re-reading an id_token.
         settings_dict.update(

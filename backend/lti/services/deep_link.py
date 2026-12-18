@@ -110,15 +110,22 @@ def get_deep_link_settings(request):
 
     Returns ``None`` when the session holds no settings (the launch was not a
     deep-linking request for this session) or when the settings have expired.
-    The caller (a deep-link API view) refuses such a request.
+    The session key is intentionally left in place on expiry so
+    ``LtiPermission._deep_link_session_allows`` keeps the session confined
+    rather than letting an expired deep-link session fall back to an unconfined
+    Docs session.
     """
     settings_dict = request.session.get(DEEP_LINK_SESSION_KEY)
-    if not settings_dict:
+    if not isinstance(settings_dict, dict) or not settings_dict:
         return None
     expires_at = settings_dict.get("expires_at")
-    if expires_at and timezone.now() > timezone.datetime.fromisoformat(expires_at):
-        request.session.pop(DEEP_LINK_SESSION_KEY, None)
-        return None
+    if expires_at:
+        try:
+            expired = timezone.now() > timezone.datetime.fromisoformat(expires_at)
+        except (TypeError, ValueError):
+            expired = True
+        if expired:
+            return None
     return settings_dict
 
 

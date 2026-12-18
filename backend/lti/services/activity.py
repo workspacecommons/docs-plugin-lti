@@ -320,9 +320,15 @@ def _resolve_activation_rights(payload, mode, platform_provider):
     document = _document_or_none(payload["document_id"])
     if document is None:
         return None
-    if is_ghost_user(user) or document.get_role(user) not in (
-        RoleChoices.OWNER,
-        RoleChoices.ADMIN,
+    if (
+        user.is_staff
+        or user.is_superuser
+        or is_ghost_user(user)
+        or document.get_role(user)
+        not in (
+            RoleChoices.OWNER,
+            RoleChoices.ADMIN,
+        )
     ):
         return None
 

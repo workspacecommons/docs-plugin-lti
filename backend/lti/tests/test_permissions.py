@@ -17,17 +17,20 @@ Also covers the ``media_auth`` subrequest's subtree check and the
 ``UserViewSet`` object-permission exception that lets an LTI session update
 its own profile.
 """
+# pylint: disable=too-many-lines
 
 from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
 
 from django.core.files.storage import default_storage
+from django.db import transaction
 
 import pytest
 from rest_framework.test import APIClient
 
 from core import factories as core_factories
+from core.choices import RoleChoices
 from core.enums import DocumentAttachmentStatus
 
 from lti.enums import LtiLinkMode
@@ -844,3 +847,167 @@ def test_invalid_context_logs_the_session_out(make_platform, settings, cause):
     assert client.get("/api/v1.0/users/me/").status_code == 401
     assert "_auth_user_id" not in client.session
     assert "lti_context" not in client.session
+
+
+def test_duplicate_and_cross_subtree_move_are_refused():
+    """
+    An LTI session cannot duplicate the launched root, duplicate a sub-document
+    without ``children_create`` on its parent (which would call ``add_root``),
+    or move outside its subtree.
+    """
+    launched = core_factories.DocumentFactory()
+    child = core_factories.DocumentFactory(parent=launched)
+    sibling_child = core_factories.DocumentFactory(parent=launched)
+    outside = core_factories.DocumentFactory()
+    permission, request = _permission_and_request(str(launched.pk))
+
+    # Duplicating the launched root is always refused (both permission layers).
+    dup_root_view = _view("DocumentViewSet", action="duplicate", pk=str(launched.pk))
+    dup_child_view = _view("DocumentViewSet", action="duplicate", pk=str(child.pk))
+    assert not permission.has_permission(request, dup_root_view)
+    assert not permission.has_object_permission(request, dup_root_view, launched)
+    # Without children_create on the parent (e.g. handout reader), duplicating
+    # a sub-document falls back to Document.add_root() and is refused.
+    request.user.grant_access(launched, RoleChoices.READER)
+    assert not permission.has_permission(request, dup_child_view)
+    assert not permission.has_object_permission(request, dup_child_view, child)
+    # With children_create on the parent (editor/instructor), duplicating a
+    # sub-document lands inside the launched subtree and is allowed.
+    request.user.grant_access(launched, RoleChoices.EDITOR)
+    assert permission.has_permission(request, dup_child_view)
+    assert permission.has_object_permission(request, dup_child_view, child)
+    assert not permission.has_permission(request, dup_root_view)
+    assert not permission.has_object_permission(request, dup_root_view, launched)
+
+    request.data = {"target_document_id": str(outside.pk), "position": "first-child"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    # DRF UUIDField also accepts integer-encoded UUIDs; they must still be refused.
+    request.data = {"target_document_id": outside.pk.int, "position": "first-child"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk), "position": "left"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    # Non-canonical UUID representations (hex / uppercase) must resolve to the same root.
+    request.data = {"target_document_id": launched.pk.hex, "position": "left"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk).upper(), "position": "right"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    # Payloads without a parseable target UUID defer to MoveDocumentSerializer (400)
+    # for sub-documents, while moving the launched root is still refused outright.
+    for malformed in ([], {}, {"target_document_id": "not-a-uuid"}):
+        request.data = malformed
+        assert permission.has_permission(
+            request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+        )
+        assert not permission.has_permission(
+            request, _view("DocumentViewSet", action="move", pk=str(launched.pk))
+        )
+    request.data = {"target_document_id": str(launched.pk), "position": ["first-child"]}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk), "position": {"bad": 1}}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(child.pk), "position": "first-child"}
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(launched.pk))
+    )
+    assert not permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=launched.pk.hex)
+    )
+    request.data = {"target_document_id": str(launched.pk), "position": "first-child"}
+    assert permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(launched.pk)}
+    assert permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+    request.data = {"target_document_id": str(sibling_child.pk), "position": "left"}
+    assert permission.has_permission(
+        request, _view("DocumentViewSet", action="move", pk=str(child.pk))
+    )
+
+
+def test_move_object_permission_rechecks_target_after_concurrent_move():
+    """
+    If the move target is moved outside the launched subtree between
+    ``has_permission`` and ``has_object_permission`` (inside the move
+    transaction), ``has_object_permission`` locks and refuses it.
+    """
+    launched = core_factories.DocumentFactory()
+    child = core_factories.DocumentFactory(parent=launched)
+    target = core_factories.DocumentFactory(parent=launched)
+    outside = core_factories.DocumentFactory()
+    permission, request = _permission_and_request(str(launched.pk))
+    request.data = {"target_document_id": str(target.pk), "position": "first-child"}
+    view = _view("DocumentViewSet", action="move", pk=str(child.pk))
+
+    assert permission.has_permission(request, view)
+
+    # Simulate a concurrent move taking ``target`` outside ``launched``.
+    target.move(outside, pos="first-child")
+    target.refresh_from_db()
+
+    with transaction.atomic():
+        assert not permission.has_object_permission(request, view, child)
+
+
+def test_move_object_permission_refuses_stale_source_path():
+    """
+    If ``source`` was concurrently renumbered after ``get_object()`` loaded it,
+    ``has_object_permission`` refuses the stale instance even inside the subtree.
+    """
+    launched = core_factories.DocumentFactory()
+    child = core_factories.DocumentFactory(parent=launched)
+    target = core_factories.DocumentFactory(parent=launched)
+    other_child = core_factories.DocumentFactory(parent=launched)
+    permission, request = _permission_and_request(str(launched.pk))
+    request.data = {"target_document_id": str(target.pk), "position": "first-child"}
+    view = _view("DocumentViewSet", action="move", pk=str(child.pk))
+
+    stale_child = type(child).objects.get(pk=child.pk)
+    child.move(other_child, pos="first-child")
+
+    with transaction.atomic():
+        assert not permission.has_object_permission(request, view, stale_child)
+
+
+def test_move_endpoint_returns_400_on_malformed_payload_and_403_outside_subtree(
+    make_platform,
+):
+    """Malformed move payloads still reach MoveDocumentSerializer (400), while escapes 403."""
+    launched = core_factories.DocumentFactory(link_reach="restricted")
+    child = core_factories.DocumentFactory(parent=launched, link_reach="restricted")
+    outside = core_factories.DocumentFactory(link_reach="restricted")
+    user = core_factories.UserFactory()
+    core_factories.UserDocumentAccessFactory(
+        document=launched, user=user, role=RoleChoices.OWNER
+    )
+    core_factories.UserDocumentAccessFactory(
+        document=outside, user=user, role=RoleChoices.OWNER
+    )
+    link = _make_target(make_platform, document=launched)
+    client = _login_with_lti_context(APIClient(), user, link, lti_role=INSTRUCTOR_ROLE)
+    move_url = f"/api/v1.0/documents/{child.pk}/move/"
+
+    for bad_payload in ({}, [], {"target_document_id": "not-a-uuid"}):
+        assert client.post(move_url, bad_payload, format="json").status_code == 400
+
+    for escape_payload in (
+        {"target_document_id": str(outside.pk), "position": "first-child"},
+        {"target_document_id": outside.pk.int, "position": "first-child"},
+        {"target_document_id": str(launched.pk), "position": "left"},
+    ):
+        assert client.post(move_url, escape_payload, format="json").status_code == 403

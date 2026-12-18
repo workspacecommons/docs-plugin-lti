@@ -77,8 +77,9 @@ Docs resolves the user of a launch with `lti.services.identity.resolve_user`.
 ### Matching mode (`auto_match_user=true`)
 
 The `match_claim` of the launch must match the `match_user_field` of **exactly
-one active** Docs user. No match, several matches, an inactive match, or a
-missing claim all fall through to the ghost. Ghosts are never matched.
+one active**, non-staff, non-superuser Docs user. No match, several matches, an
+inactive, staff, or superuser match, or a missing claim all fall through to the
+ghost. Ghosts, staff, and superuser accounts are never matched.
 
 | Platform key | Values | Default |
 | --- | --- | --- |
@@ -287,9 +288,11 @@ session (12 hours, refreshed on each launch). A request-scoped middleware
 `LtiContext` object to `request.user` for that request only. The middleware
 fails closed: it logs the session out if the platform is no longer configured,
 the link no longer exists, the link is inactive or was re-pointed to another
-document, the context is expired, or the document is deleted. Keeping the user
-logged in without the context would lift the confinement and open the rest of
-Docs to a session that was only entitled to one document.
+document, the context is expired, the document is deleted, the authenticated
+user is inactive, staff, or superuser, or the session carries both a
+resource-link key and a non-`None` deep-link key. Keeping the user logged in without the context would lift
+the confinement and open the rest of Docs to a session that was only entitled
+to one document.
 
 ### Partitioned cookies
 
@@ -401,7 +404,13 @@ an `lti_context` session it refuses:
 - user search (`UserViewSet.list`);
 - document listing/creation/management actions (`DocumentViewSet.list`,
   `.create`, `.all`, `.search`, `.trashbin`, `.favorite_list`,
-  `.link_configuration`).
+  `.link_configuration`);
+- duplicating the launched document itself (or duplicating a sub-document
+  without `children_create` on its parent, which would otherwise create a new
+  root document outside the subtree);
+- moving the launched document itself, or moving any sub-document to a
+  destination outside the launched document's subtree (including as a sibling
+  of the launched document).
 
 It also confines document detail/sub-document endpoints to the launched
 document's **subtree**: any target document whose path is outside

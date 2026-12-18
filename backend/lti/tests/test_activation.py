@@ -289,6 +289,28 @@ def test_activate_refused_when_the_user_was_deleted(owner_setup):
     assert not LtiLink.objects.exists()
 
 
+@pytest.mark.parametrize(
+    ("is_staff", "is_superuser"),
+    [(True, False), (False, True)],
+)
+def test_activate_refused_when_user_became_privileged(
+    owner_setup, is_staff, is_superuser
+):
+    """A teacher promoted to staff or superuser while the screen was open cannot activate."""
+    _platform, user, _document, token = owner_setup
+    user.is_staff = is_staff
+    user.is_superuser = is_superuser
+    user.save(update_fields=["is_staff", "is_superuser"])
+
+    assert (
+        activity_service.activate(
+            token, "handout", platform_provider=get_platform_provider()
+        )
+        is None
+    )
+    assert not LtiLink.objects.exists()
+
+
 def test_activate_administrator_is_accepted(make_platform):
     """An administrator (not only an owner) can activate."""
     platform = make_platform(deployment_ids=["deployment-1"])

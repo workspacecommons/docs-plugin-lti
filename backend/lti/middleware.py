@@ -29,6 +29,7 @@ from django.utils.deprecation import MiddlewareMixin
 
 from lti.models import LtiLink
 from lti.platforms import get_platform_provider
+from lti.services.deep_link import DEEP_LINK_SESSION_KEY
 from lti.services.roles import LtiContext, map_lti_role_to_choices, set_lti_context
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,37 @@ class LtiContextMiddleware(MiddlewareMixin):
         Attach the LTI context of the session and the access it grants, or
         end an invalid session.
         """
-        if not request.user.is_authenticated or "lti_context" not in request.session:
+        if not request.user.is_authenticated:
+            return
+        has_lti_context = "lti_context" in request.session
+        has_deep_link = request.session.get(DEEP_LINK_SESSION_KEY) is not None
+        if not has_lti_context and not has_deep_link:
+            return
+        if has_lti_context and has_deep_link:
+            logger.info(
+                "LTI session of user %s ended: conflicting resource-link and deep-link keys",
+                request.user.pk,
+            )
+            logout(request)
+            return
+        if has_lti_context and DEEP_LINK_SESSION_KEY in request.session:
+            # Remove the ``None`` tombstone written by the new-tab hand-off so
+            # it does not linger in the first-party session.
+            request.session.pop(DEEP_LINK_SESSION_KEY, None)
+        if (
+            not request.user.is_active
+            or request.user.is_staff
+            or request.user.is_superuser
+        ):
+            reason = (
+                "user account is inactive"
+                if not request.user.is_active
+                else "staff/superuser accounts are not allowed"
+            )
+            logger.info("LTI session of user %s ended: %s", request.user.pk, reason)
+            logout(request)
+            return
+        if not has_lti_context:
             return
         session_context = request.session["lti_context"]
         link = _valid_session_link(session_context)
