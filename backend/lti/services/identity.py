@@ -22,10 +22,12 @@ import uuid
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
+from lti.enums import LaunchReason
 from lti.platforms import MATCH_CLAIMS
-from lti.services.launch import CLAIM_CONTEXT
+from lti.services.launch import CLAIM_CONTEXT, LaunchError, is_valid_utf8_str
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,10 @@ _PLATFORM_SUB_PREFIX = f"{GHOST_SUB_PREFIX}{{}}:"
 _GHOST_PASSWORD = make_password(None)
 
 
+# Matches Docs' ``core.User.full_name`` CharField max_length.
+_MAX_GHOST_FULL_NAME_LENGTH = 100
+
+
 def _key(platform, kind, value):
     """
     Return a deterministic HMAC-SHA256 keyed UUID string.
@@ -54,8 +60,8 @@ def _key(platform, kind, value):
     into a new user, so a dedicated secret (``LTI_GHOST_SUB_SECRET``) is used.
     """
     digest = hmac.new(
-        settings.LTI_GHOST_SUB_SECRET.encode("utf-8"),
-        f"{platform.key}:{kind}:{value}".encode("utf-8"),
+        settings.LTI_GHOST_SUB_SECRET.encode(),
+        f"{platform.key}:{kind}:{value}".encode(),
         hashlib.sha256,
     ).digest()
     return str(uuid.UUID(bytes=digest[:16]))
@@ -152,7 +158,7 @@ def _claim_value(claims, path):
         if not isinstance(value, dict):
             return None
         value = value.get(name)
-    if not isinstance(value, str):
+    if not is_valid_utf8_str(value):
         return None
     return value.strip() or None
 
@@ -191,28 +197,45 @@ def _get_or_create_ghost(platform, claims):
     ``IntegrityError`` → re-fetch.
     """
     lti_sub = claims.get("sub")
-    if not lti_sub:
+    if not is_valid_utf8_str(lti_sub) or not lti_sub:
         raise ValueError("Cannot resolve a ghost user without a `sub` claim.")
-    context = claims.get(CLAIM_CONTEXT) or {}
-    sub = ghost_sub(platform, context.get("id"), lti_sub)
+    context = claims.get(CLAIM_CONTEXT)
+    raw_context_id = context.get("id") if isinstance(context, dict) else None
+    context_id = raw_context_id if is_valid_utf8_str(raw_context_id) else None
+    sub = ghost_sub(platform, context_id, lti_sub)
 
     user = User.objects.filter(sub=sub).first()
     if user is not None:
+        if not user.is_active:
+            raise LaunchError(
+                LaunchReason.INVALID_CLAIMS, platform_id=str(platform.key)
+            )
         return user
 
+    raw_name = claims.get("name")
+    full_name = (
+        raw_name[:_MAX_GHOST_FULL_NAME_LENGTH] if is_valid_utf8_str(raw_name) else ""
+    )
     try:
         with transaction.atomic():
             user = User.objects.create(
                 sub=sub,
                 email=None,
-                full_name=claims.get("name") or "",
+                full_name=full_name,
                 password=_GHOST_PASSWORD,
                 # A learning platform user is not discovering Docs: no
                 # onboarding.
                 is_first_connection=False,
             )
-    except IntegrityError:
+    except (IntegrityError, ValidationError) as err:
         # A concurrent launch created the same ghost; return it. The re-fetch
         # happens after the aborted transaction has rolled back.
-        user = User.objects.get(sub=sub)
+        try:
+            user = User.objects.get(sub=sub)
+        except User.DoesNotExist:
+            raise err from None
+        if not user.is_active:
+            raise LaunchError(
+                LaunchReason.INVALID_CLAIMS, platform_id=str(platform.key)
+            ) from None
     return user

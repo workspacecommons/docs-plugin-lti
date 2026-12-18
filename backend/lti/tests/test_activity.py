@@ -19,6 +19,7 @@ from datetime import timedelta
 from unittest import mock
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.test import RequestFactory
 from django.utils import timezone
@@ -526,3 +527,284 @@ def test_launch_without_a_resource_link_id_has_no_activity(make_platform):
     )
 
     assert outcome == {"status": "not_configured"}
+
+
+def test_switched_off_pending_row_refuses_launch_with_link_inactive(make_platform):
+    """
+    A pending selection switched off by an administrator refuses the launch
+    with ``LINK_INACTIVE`` instead of falling through to the activation screen.
+    """
+    platform = make_platform(deployment_ids=["deployment-1"])
+    instructor = core_factories.UserFactory()
+    document = core_factories.DocumentFactory(users=[(instructor, "owner")])
+    LtiLinkFactory(
+        pending=True,
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        document=document,
+        is_active=False,
+        created_by=instructor,
+    )
+    target = f"https://docs.example.com/docs/{document.pk}/"
+
+    with pytest.raises(LaunchError) as exc_info:
+        activity_service.resolve_resource_link_activity(
+            _request(), _claims(**{_TARGET_CLAIM: target}), platform, instructor
+        )
+
+    assert exc_info.value.reason.name == "LINK_INACTIVE"
+
+
+def test_switched_off_pending_row_does_not_block_active_completed_activity(
+    make_platform,
+):
+    """
+    A deactivated pending row for a document does not break an unrelated active
+    completed activity pointing at the same document.
+    """
+    platform = make_platform(deployment_ids=["deployment-1"])
+    instructor = core_factories.UserFactory()
+    document = core_factories.DocumentFactory(users=[(instructor, "owner")])
+    completed = LtiLinkFactory(
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        resource_link_id="resource-link-1",
+        document=document,
+        mode="handout",
+        is_active=True,
+    )
+    LtiLinkFactory(
+        pending=True,
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        document=document,
+        is_active=False,
+        created_by=instructor,
+    )
+    target = f"https://docs.example.com/docs/{document.pk}/"
+
+    outcome = activity_service.resolve_resource_link_activity(
+        _request(), _claims(**{_TARGET_CLAIM: target}), platform, instructor
+    )
+
+    assert outcome == {"status": "resolved", "link": completed, "mode": "handout"}
+
+
+def test_switched_off_pending_reselection_refuses_even_with_active_completed_row(
+    make_platform,
+):
+    """
+    A deactivated pending row for a *different* target document refuses the
+    launch with ``LINK_INACTIVE`` instead of falling through to the activation
+    screen to re-point the existing active row.
+    """
+    platform = make_platform(deployment_ids=["deployment-1"])
+    instructor = core_factories.UserFactory()
+    doc_a = core_factories.DocumentFactory(users=[(instructor, "owner")])
+    doc_b = core_factories.DocumentFactory(users=[(instructor, "owner")])
+    LtiLinkFactory(
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        resource_link_id="resource-link-1",
+        document=doc_a,
+        is_active=True,
+    )
+    LtiLinkFactory(
+        pending=True,
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        document=doc_b,
+        is_active=False,
+        created_by=instructor,
+    )
+    target = f"https://docs.example.com/docs/{doc_b.pk}/"
+
+    with pytest.raises(LaunchError) as exc_info:
+        activity_service.resolve_resource_link_activity(
+            _request(), _claims(**{_TARGET_CLAIM: target}), platform, instructor
+        )
+
+    assert exc_info.value.reason.name == "LINK_INACTIVE"
+
+
+def test_activate_pending_refuses_concurrently_deactivated_rows(make_platform):
+    """
+    If an admin switches off the pending or existing row before
+    ``_activate_pending`` locks it, the call raises ``LINK_INACTIVE`` instead
+    of overwriting ``is_active=False`` back to ``True``.
+    """
+    platform = make_platform(deployment_ids=["deployment-1"])
+    user = core_factories.UserFactory()
+    document = core_factories.DocumentFactory()
+    stale_pending = LtiLinkFactory(
+        pending=True,
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        document=document,
+        created_by=user,
+    )
+    LtiLink.objects.filter(pk=stale_pending.pk).update(is_active=False)
+
+    with pytest.raises(LaunchError) as exc_info:
+        activity_service._activate_pending(  # pylint: disable=protected-access
+            existing_link=None,
+            pending_link=stale_pending,
+            resource_link_id="resource-link-1",
+            titles=("context-1", "My course", "My activity"),
+        )
+    assert exc_info.value.reason.name == "LINK_INACTIVE"
+    stale_pending.refresh_from_db()
+    assert stale_pending.is_active is False
+    assert stale_pending.resource_link_id is None
+
+
+def test_concurrent_same_activity_loser_refreshes_and_resolves(make_platform):
+    """
+    If another concurrent launch for the same ``resource_link_id`` already
+    consumed the pending row, ``resolve_resource_link_activity`` refreshes
+    ``existing_link`` and resolves the committed activity in step 2.
+    """
+    platform = make_platform(deployment_ids=["deployment-1"])
+    instructor = core_factories.UserFactory()
+    document = core_factories.DocumentFactory()
+    pending = LtiLinkFactory(
+        pending=True,
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        document=document,
+        mode="handout",
+        created_by=instructor,
+    )
+    target = f"https://docs.example.com/docs/{document.pk}/"
+
+    def complete_before_lock(*_args, **_kwargs):
+        LtiLink.objects.filter(pk=pending.pk).update(resource_link_id="resource-link-1")
+
+    with mock.patch.object(
+        activity_service, "_activate_pending", side_effect=complete_before_lock
+    ):
+        outcome = activity_service.resolve_resource_link_activity(
+            _request(), _claims(**{_TARGET_CLAIM: target}), platform, instructor
+        )
+
+    pending.refresh_from_db()
+    assert outcome == {"status": "resolved", "link": pending, "mode": "handout"}
+
+
+def test_concurrent_completion_recovers_from_validation_error(make_platform):
+    """
+    Docs' ``BaseModel.save`` runs ``full_clean`` before the DB unique constraint
+    fires, so a completion race raises ``ValidationError``: recover the winning
+    row when active, refuse with ``LINK_INACTIVE`` when switched off, and
+    re-raise when no winner exists.
+    """
+    platform = make_platform(deployment_ids=["deployment-1"])
+    user = core_factories.UserFactory()
+    document = core_factories.DocumentFactory()
+    pending = LtiLinkFactory(
+        pending=True,
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        document=document,
+        created_by=user,
+    )
+    winner = LtiLinkFactory(
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        resource_link_id="resource-link-1",
+        document=document,
+    )
+
+    with mock.patch.object(LtiLink, "save", side_effect=ValidationError("duplicate")):
+        link = activity_service._activate_pending(  # pylint: disable=protected-access
+            existing_link=None,
+            pending_link=pending,
+            resource_link_id="resource-link-1",
+            titles=("context-1", "My course", "My activity"),
+        )
+    assert link == winner
+
+    winner.is_active = False
+    winner.save(update_fields=["is_active"])
+    with (
+        mock.patch.object(LtiLink, "save", side_effect=ValidationError("duplicate")),
+        pytest.raises(LaunchError) as exc_info,
+    ):
+        activity_service._activate_pending(  # pylint: disable=protected-access
+            existing_link=None,
+            pending_link=pending,
+            resource_link_id="resource-link-1",
+            titles=("context-1", "My course", "My activity"),
+        )
+    assert exc_info.value.reason.name == "LINK_INACTIVE"
+
+    with (
+        mock.patch.object(LtiLink, "save", side_effect=ValidationError("other")),
+        pytest.raises(ValidationError),
+    ):
+        activity_service._activate_pending(  # pylint: disable=protected-access
+            existing_link=None,
+            pending_link=pending,
+            resource_link_id="no-such-winner",
+            titles=("context-1", "My course", "My activity"),
+        )
+
+
+def test_launch_naming_deleted_document_raises_document_missing(make_platform):
+    """
+    When an existing activity's launch names a deleted Docs document in
+    ``target_link_uri``, refuse with ``DOCUMENT_MISSING`` rather than opening
+    the activity's previous document.
+    """
+    platform = make_platform(deployment_ids=["deployment-1"])
+    user = core_factories.UserFactory()
+    previous = core_factories.DocumentFactory()
+    deleted = core_factories.DocumentFactory()
+    deleted.soft_delete()
+    LtiLinkFactory(
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        resource_link_id="resource-link-1",
+        document=previous,
+    )
+    target = f"https://docs.example.com/docs/{deleted.pk}/"
+
+    with pytest.raises(LaunchError) as exc_info:
+        activity_service.resolve_resource_link_activity(
+            _request(), _claims(**{_TARGET_CLAIM: target}), platform, user
+        )
+
+    assert exc_info.value.reason.name == "DOCUMENT_MISSING"
+
+
+def test_non_string_and_malformed_utf8_claims_degrade_cleanly(make_platform):
+    """Non-string, surrogate, or NUL optional claims degrade to empty strings."""
+    platform = make_platform(deployment_ids=["deployment-1"])
+    document = core_factories.DocumentFactory()
+    link = LtiLinkFactory(
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        resource_link_id="resource-link-1",
+        document=document,
+        mode="handout",
+    )
+    claims = _claims(
+        **{
+            _TARGET_CLAIM: 12345,
+            _CTX_CLAIM: {"id": "ctx-ok", "title": "\ud800", "label": "bad\x00label"},
+            "https://purl.imsglobal.org/spec/lti/claim/resource_link": {
+                "id": "resource-link-1",
+                "title": ["not-a-string"],
+            },
+        }
+    )
+
+    outcome = activity_service.resolve_resource_link_activity(
+        _request(), claims, platform, core_factories.UserFactory()
+    )
+
+    assert outcome == {"status": "resolved", "link": link, "mode": "handout"}
+    link.refresh_from_db()
+    assert link.context_id == "ctx-ok"
+    assert link.context_title == ""
+    assert link.resource_link_title == ""

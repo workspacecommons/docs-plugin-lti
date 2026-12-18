@@ -65,6 +65,17 @@ LTI_VERSION = "1.3.0"
 ALGORITHM = "RS256"
 
 
+def _is_valid_utf8_str(value):
+    """Return whether ``value`` is a ``str`` without NUL bytes that encodes as UTF-8."""
+    if not isinstance(value, str) or "\x00" in value:
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def extract_deep_link_settings(claims):
     """
     Return the deep-linking settings of an ``LtiDeepLinkingRequest``.
@@ -79,11 +90,14 @@ def extract_deep_link_settings(claims):
     if not isinstance(raw, dict):
         raise ValueError("deep_linking_settings claim is missing or malformed")
     return_url = raw.get("deep_link_return_url")
-    if not isinstance(return_url, str) or not return_url:
+    if not _is_valid_utf8_str(return_url) or not return_url:
         raise ValueError("deep_linking_settings has no usable deep_link_return_url")
+    data = raw.get("data")
+    if isinstance(data, str) and not _is_valid_utf8_str(data):
+        raise ValueError("deep_linking_settings has invalid data")
     return {
         "return_url": return_url,
-        "data": raw.get("data"),
+        "data": data,
         "accept_multiple": bool(raw.get("accept_multiple", False)),
     }
 

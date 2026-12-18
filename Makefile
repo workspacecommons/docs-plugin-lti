@@ -136,7 +136,7 @@ lint-backend: $(TEST_KEY) docs-setup ## lint the LTI backend with ruff and pylin
 		$(BACKEND_VOLUME) \
 		$(WORKDIR_FLAG) \
 		app-dev \
-		sh -c 'ruff format --check --cache-dir /tmp/ruff-cache --config /app/pyproject.toml $(MOUNT_TARGET)/lti && ruff check --cache-dir /tmp/ruff-cache --config /app/pyproject.toml --config "src = [\"/app\", \"$(MOUNT_TARGET)\"]" $(MOUNT_TARGET)/lti && pylint --rcfile=/app/.pylintrc --reports=n $(MOUNT_TARGET)/lti'
+		sh -c 'ruff format --check --target-version py312 --cache-dir /tmp/ruff-cache --config /app/pyproject.toml $(MOUNT_TARGET)/lti && ruff check --target-version py312 --cache-dir /tmp/ruff-cache --config /app/pyproject.toml --config "src = [\"/app\", \"$(MOUNT_TARGET)\"]" $(MOUNT_TARGET)/lti && pylint --rcfile=/app/.pylintrc --reports=n $(MOUNT_TARGET)/lti'
 .PHONY: lint-backend
 
 E2E_SHOTS := $(CURDIR)/e2e-screenshots

@@ -13,6 +13,7 @@ from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.test import RequestFactory
 from django.urls import reverse
 
@@ -304,8 +305,11 @@ def test_activate_refused_when_the_user_was_deactivated(owner_setup):
     assert not LtiLink.objects.exists()
 
 
-def test_activate_refused_when_existing_link_is_inactive(make_platform):
-    """An activation token cannot re-point an activity link switched off by an admin."""
+def test_activate_refused_when_existing_link_is_inactive(make_platform, caplog):
+    """
+    An activation token cannot re-point an activity link switched off by an
+    admin, and logs ``LINK_INACTIVE`` so administrators can diagnose it.
+    """
     platform = make_platform(deployment_ids=["deployment-1"])
     user = core_factories.UserFactory()
     old_document = core_factories.DocumentFactory(users=[(user, "owner")])
@@ -320,15 +324,65 @@ def test_activate_refused_when_existing_link_is_inactive(make_platform):
     link.is_active = False
     link.save(update_fields=["is_active"])
 
-    assert (
-        activity_service.activate(
-            token, "handout", platform_provider=get_platform_provider()
+    with caplog.at_level("WARNING", logger="lti.services.logging"):
+        assert (
+            activity_service.activate(
+                token, "handout", platform_provider=get_platform_provider()
+            )
+            is None
         )
-        is None
-    )
     link.refresh_from_db()
     assert link.document == old_document
     assert not link.is_active
+    assert "LINK_INACTIVE" in caplog.text
+
+
+def test_activate_recovers_from_concurrent_validation_error_and_checks_is_active(
+    make_platform, caplog
+):
+    """
+    Concurrent first activations colliding in ``BaseModel.full_clean()``
+    recover the winning row and still refuse it if an admin switched it off.
+    """
+    platform = make_platform(deployment_ids=["deployment-1"])
+    user = core_factories.UserFactory()
+    document = core_factories.DocumentFactory(users=[(user, "owner")])
+    token = _screen_token(platform, user, document)
+    switched_off = LtiLink.objects.create(
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        resource_link_id="resource-link-1",
+        document=document,
+        mode="collaborative",
+        source="url",
+        created_by=user,
+        is_active=False,
+    )
+    assert switched_off.pk
+
+    real_qs = LtiLink.objects.select_for_update()
+    with (
+        mock.patch.object(
+            type(real_qs), "get_or_create", side_effect=ValidationError("duplicate")
+        ) as mock_goc,
+        caplog.at_level("WARNING", logger="lti.services.logging"),
+    ):
+        result = activity_service.activate(
+            token, "handout", platform_provider=get_platform_provider()
+        )
+
+    mock_goc.assert_called_once()
+    assert result is None
+    assert "LINK_INACTIVE" in caplog.text
+    switched_off.refresh_from_db()
+    assert switched_off.mode == "collaborative"
+
+
+def test_consume_activation_token_requires_atomic_delete(owner_setup):
+    """A concurrent caller whose ``cache.delete`` loses the race gets ``None``."""
+    _platform, _user, _document, token = owner_setup
+    with mock.patch.object(activity_service.cache, "delete", return_value=False):
+        assert activity_service.consume_activation_token(token) is None
 
 
 def test_activate_administrator_is_accepted(make_platform):
@@ -501,6 +555,35 @@ def test_activate_view_refuses_a_post_from_another_site(client, owner_setup, sit
     assert activity_service.activate(
         token, "handout", platform_provider=get_platform_provider()
     )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"mode": ["handout"]},
+        {"mode": {"nested": "handout"}},
+        {"token": ["not-a-string"], "mode": "handout"},
+        {"token": {"nested": "t"}, "mode": "handout"},
+        {"token": "\ud800", "mode": "handout"},
+        {"token": "bad\x00tok", "mode": "handout"},
+    ],
+)
+def test_activate_view_refuses_unhashable_mode_and_invalid_token_values(
+    client, owner_setup, body
+):
+    """Non-string, surrogate, or NUL mode/token JSON values answer 400 rather than 500."""
+    _platform, _user, _document, token = owner_setup
+    payload = {"token": token, **body}
+
+    response = client.post(
+        reverse("lti:activate"),
+        data=json.dumps(payload),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"reason": "activation-invalid"}
+    assert not LtiLink.objects.exists()
 
 
 def test_activate_view_accepts_the_screen_of_docs(client, owner_setup):

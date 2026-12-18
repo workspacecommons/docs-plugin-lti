@@ -1545,3 +1545,175 @@ class TestRefusedLaunchLanguage:
             response = _launch_request(client, token)
 
         assert response.url == "/apps/lti/error/?reason=invalid"
+
+    @pytest.mark.parametrize("presentation", ["de-DE", ["de-DE"], 42])
+    def test_non_dict_launch_presentation_does_not_crash(
+        self, client, make_platform, presentation
+    ):
+        """
+        A non-object ``launch_presentation`` claim is ignored on both verified
+        and refused launches.
+        """
+        platform = make_platform(deployment_ids=["deployment-1"])
+        document = DocumentFactory()
+        LtiLinkFactory(
+            platform_key=platform.key,
+            deployment_id="deployment-1",
+            resource_link_id="resource-link-1",
+            document=document,
+        )
+        _prime_launch(nonce="n-ok", state="s-ok")
+        valid_token = fixtures.build_id_token(
+            issuer=platform.issuer,
+            audience=platform.client_id,
+            nonce="n-ok",
+            deployment_id="deployment-1",
+            **{CLAIM_LAUNCH_PRESENTATION: presentation},
+        )
+        with _mock_platform_jwks(platform):
+            verified_response = _launch_request(client, valid_token, state="s-ok")
+        assert verified_response.status_code == 302
+
+        other_private, other_public = generate_key_pair()
+        _prime_launch(nonce="n", state="state")
+        token = fixtures.build_id_token(
+            issuer=platform.issuer,
+            audience=platform.client_id,
+            nonce="n",
+            deployment_id="deployment-1",
+            private_key=other_private,
+            public_key=other_public,
+            **{CLAIM_LAUNCH_PRESENTATION: presentation},
+        )
+        with _mock_platform_jwks(platform):
+            response = _launch_request(client, token)
+
+        assert response.status_code == 303
+        assert response.url == "/apps/lti/error/?reason=invalid"
+
+
+@pytest.mark.parametrize(
+    ("bad_claims", "expected"),
+    [
+        ({"sub": "\ud800"}, ("INVALID_CLAIMS", "invalid")),
+        ({"sub": "user\x00name"}, ("INVALID_CLAIMS", "invalid")),
+        (
+            {"https://purl.imsglobal.org/spec/lti/claim/context": "not-an-object"},
+            ("INVALID_CLAIMS", "invalid"),
+        ),
+        (
+            {"https://purl.imsglobal.org/spec/lti/claim/context": {"id": "\ud800"}},
+            ("INVALID_CLAIMS", "invalid"),
+        ),
+        (
+            {
+                "https://purl.imsglobal.org/spec/lti/claim/resource_link": {
+                    "id": "r" * 256
+                }
+            },
+            ("INVALID_CLAIMS", "invalid"),
+        ),
+        (
+            {
+                "https://purl.imsglobal.org/spec/lti/claim/resource_link": {
+                    "id": "rl\x001"
+                }
+            },
+            ("INVALID_CLAIMS", "invalid"),
+        ),
+        (
+            {"https://purl.imsglobal.org/spec/lti/claim/roles": {"bad": 1}},
+            ("INVALID_CLAIMS", "invalid"),
+        ),
+        (
+            {"https://purl.imsglobal.org/spec/lti/claim/roles": [123]},
+            ("INVALID_CLAIMS", "invalid"),
+        ),
+        (
+            {"https://purl.imsglobal.org/spec/lti/claim/roles": ["\ud800"]},
+            ("INVALID_CLAIMS", "invalid"),
+        ),
+        (
+            {"https://purl.imsglobal.org/spec/lti/claim/roles": ["Learner\x00"]},
+            ("INVALID_CLAIMS", "invalid"),
+        ),
+        ({"nonce": "\ud800"}, ("NONCE_MISSING", "expired")),
+    ],
+    ids=[
+        "surrogate-sub",
+        "nul-sub",
+        "non-dict-context",
+        "surrogate-context-id",
+        "long-rl-id",
+        "nul-rl-id",
+        "dict-roles",
+        "int-roles",
+        "surrogate-roles",
+        "nul-roles",
+        "surrogate-nonce",
+    ],
+)
+def test_malformed_claims_are_refused_with_expected_reason(
+    client, make_platform, caplog, bad_claims, expected
+):
+    """Surrogates, NUL bytes, malformed context/roles, and >255-char ids refuse cleanly."""
+    expected_reason, expected_url_reason = expected
+    platform = make_platform(deployment_ids=["deployment-1"])
+    nonce = bad_claims.get("nonce", "n-bad")
+    _prime_launch(nonce="n-bad", state="s-bad")
+    token = fixtures.build_id_token(
+        issuer=platform.issuer,
+        audience=platform.client_id,
+        nonce=nonce,
+        deployment_id="deployment-1",
+        **{k: v for k, v in bad_claims.items() if k != "nonce"},
+    )
+    with (
+        _mock_platform_jwks(platform),
+        caplog.at_level("WARNING", logger="lti.services.logging"),
+    ):
+        response = _launch_request(client, token, state="s-bad")
+
+    assert response.status_code == 303
+    assert response.url == f"/apps/lti/error/?reason={expected_url_reason}"
+    assert expected_reason in caplog.text
+
+
+def test_inactive_ghost_launch_redirects_to_error_page(client, make_platform):
+    """Launching as a deactivated ghost redirects to the error page instead of 500."""
+    platform = make_platform(deployment_ids=["deployment-1"], auto_match_user=False)
+    document = DocumentFactory()
+    LtiLinkFactory(
+        platform_key=platform.key,
+        deployment_id="deployment-1",
+        resource_link_id="resource-link-1",
+        document=document,
+    )
+    _prime_launch(nonce="n-1", state="s-1")
+    token_1 = fixtures.build_id_token(
+        issuer=platform.issuer,
+        audience=platform.client_id,
+        nonce="n-1",
+        deployment_id="deployment-1",
+        sub="ghost-to-deactivate",
+    )
+    with _mock_platform_jwks(platform):
+        first = _launch_request(client, token_1, state="s-1")
+    assert first.status_code == 302
+    ghost = User.objects.get(pk=client.session["_auth_user_id"])
+    ghost.is_active = False
+    ghost.save(update_fields=["is_active"])
+
+    _prime_launch(nonce="n-2", state="s-2")
+    token_2 = fixtures.build_id_token(
+        issuer=platform.issuer,
+        audience=platform.client_id,
+        nonce="n-2",
+        deployment_id="deployment-1",
+        sub="ghost-to-deactivate",
+    )
+    with _mock_platform_jwks(platform):
+        second = _launch_request(client, token_2, state="s-2")
+
+    assert second.status_code == 303
+    assert second.url == "/apps/lti/error/?reason=invalid"
