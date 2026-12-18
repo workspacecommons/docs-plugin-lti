@@ -322,6 +322,42 @@ def test_middleware_logs_out_session_carrying_both_lti_keys(make_platform):
     assert DEEP_LINK_SESSION_KEY not in request.session
 
 
+def test_middleware_clears_handoff_none_deep_link_tombstone(make_platform):
+    """
+    A hand-off writes ``DEEP_LINK_SESSION_KEY: None`` to clear an older picker
+    session in the first-party tab; the middleware attaches ``lti_context`` and
+    drops the ``None`` tombstone rather than treating it as a dual-key conflict.
+    """
+    platform = make_platform()
+    link = LtiLinkFactory(platform_key=platform.key)
+    user = core_factories.UserFactory()
+    request = _make_request(user, _session_context(link, platform_key=platform.key))
+    request.session[DEEP_LINK_SESSION_KEY] = None
+    _process(request)
+    context = get_lti_context(request.user)
+    assert context is not None
+    assert context.document_id == str(link.document_id)
+    assert DEEP_LINK_SESSION_KEY not in request.session
+
+
+def test_middleware_logs_out_none_lti_context_and_inactive_user(make_platform):
+    """A ``None`` ``lti_context`` or an inactive user still fails closed."""
+    user = core_factories.UserFactory()
+    none_request = _make_request(user, None)
+    none_request.session["lti_context"] = None
+    _process(none_request)
+    _assert_logged_out(none_request)
+
+    platform = make_platform()
+    link = LtiLinkFactory(platform_key=platform.key)
+    inactive = core_factories.UserFactory(is_active=False)
+    inactive_request = _make_request(
+        inactive, _session_context(link, platform_key=platform.key)
+    )
+    _process(inactive_request)
+    _assert_logged_out(inactive_request)
+
+
 def test_middleware_leaves_regular_staff_session_untouched():
     """Ordinary non-LTI sessions of staff/superuser accounts are never affected."""
     admin_user = core_factories.UserFactory(is_staff=True, is_superuser=True)

@@ -34,9 +34,11 @@ user.
 
 from collections.abc import Mapping
 from urllib.parse import urlparse
+from uuid import UUID
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.utils.translation import gettext_lazy as _
 
 from rest_framework import permissions
@@ -64,7 +66,6 @@ _DENY_ALL_VIEWSETS = {
 _DENY_DOCUMENT_ACTIONS = {
     "list",
     "create",
-    "duplicate",
     "all",
     "search",
     "trashbin",
@@ -79,6 +80,34 @@ _CHILD_MOVE_POSITIONS = frozenset({"first-child", "last-child"})
 # Sentinel distinguishing "document not yet resolved" from "resolved to None"
 # in LtiPermission._resolve_document's per-request memoization.
 _UNSET = object()
+
+# Sentinel meaning the move payload cannot name any valid target UUID, so the
+# permission defers to Docs' ``MoveDocumentSerializer`` to answer 400.
+_DEFER_TO_SERIALIZER = object()
+
+
+def _parse_move_target_uuid(data):
+    """
+    Parse ``target_document_id`` from ``move`` request data, or defer to 400.
+
+    Matches every input type DRF's ``UUIDField`` accepts (``UUID``, ``str``,
+    ``int``) so an out-of-subtree target can never slip past by encoding the
+    UUID in another form, while letting empty/non-mapping/unparseable payloads
+    reach the serializer and return field-level 400 errors.
+    """
+    if not isinstance(data, Mapping):
+        return _DEFER_TO_SERIALIZER
+    raw_target = data.get("target_document_id")
+    if isinstance(raw_target, UUID):
+        return raw_target
+    try:
+        if isinstance(raw_target, int):
+            return UUID(int=raw_target)
+        if isinstance(raw_target, str) and raw_target:
+            return UUID(raw_target)
+    except ValueError:
+        pass
+    return _DEFER_TO_SERIALIZER
 
 
 class LtiPermission(permissions.BasePermission):
@@ -146,10 +175,7 @@ class LtiPermission(permissions.BasePermission):
             and view.action is not None
             and "pk" in view.kwargs
         ):
-            return self._document_id_in_subtree(view.kwargs["pk"], context) and (
-                view.action != "move"
-                or self._move_stays_in_subtree(request, view, context)
-            )
+            return self._document_detail_allowed(request, view, context)
 
         # For the nested viewsets (threads, comments) the parent document id
         # is in the URL as ``resource_id``. Refuse when that document lies
@@ -172,13 +198,12 @@ class LtiPermission(permissions.BasePermission):
         # Objects belonging to the document-based viewsets: confine to the
         # subtree. The document object differs per viewset (Document itself,
         # Thread.document, Comment.thread.document).
-        if viewset_name in ("DocumentViewSet", "ThreadViewSet", "CommentViewSet"):
-            if viewset_name == "DocumentViewSet":
-                document = obj
-            elif viewset_name == "ThreadViewSet":
-                document = obj.document
-            else:
-                document = obj.thread.document
+        if viewset_name == "DocumentViewSet":
+            return self._document_object_allowed(request, view, obj, context)
+        if viewset_name in ("ThreadViewSet", "CommentViewSet"):
+            document = (
+                obj.document if viewset_name == "ThreadViewSet" else obj.thread.document
+            )
             return self._document_in_subtree(document, context)
 
         # UserViewSet objects are the requesting user themself (IsSelf still
@@ -202,7 +227,7 @@ class LtiPermission(permissions.BasePermission):
         Expired settings stay confined too. Any other session is not an LTI
         one and is left alone.
         """
-        if DEEP_LINK_SESSION_KEY not in getattr(request, "session", {}):
+        if getattr(request, "session", {}).get(DEEP_LINK_SESSION_KEY) is None:
             return True
         return type(view).__name__ == "UserViewSet" and view.action != "list"
 
@@ -230,31 +255,99 @@ class LtiPermission(permissions.BasePermission):
             return False
         return document.path.startswith(launched.path)
 
-    def _move_stays_in_subtree(self, request, view, context):
-        """Keep DocumentViewSet.move destinations inside the launched subtree."""
+    def _document_object_allowed(self, request, view, document, context):
+        """Check subtree confinement and action-specific bounds for a resolved Document."""
+        if not self._document_in_subtree(document, context):
+            return False
+        if view.action == "duplicate":
+            return self._duplicate_stays_in_subtree(request, document, context)
+        if view.action == "move":
+            return self._move_stays_in_subtree(request, document, context, lock=True)
+        return True
+
+    def _document_detail_allowed(self, request, view, context):
+        """Check subtree confinement and action-specific bounds for DocumentViewSet."""
+        fields = ("path", "depth") if view.action == "duplicate" else ("path",)
+        try:
+            source = Document.objects.only(*fields).get(pk=view.kwargs["pk"])
+        except (Document.DoesNotExist, ValidationError, ValueError):
+            return False
+        if not self._document_in_subtree(source, context):
+            return False
+        if view.action == "duplicate":
+            return self._duplicate_stays_in_subtree(request, source, context)
+        if view.action == "move":
+            return self._move_stays_in_subtree(request, source, context, lock=False)
+        return True
+
+    def _duplicate_stays_in_subtree(self, request, source, context):
+        """
+        Allow ``duplicate`` only when Docs places the copy inside the launched subtree.
+
+        Duplicating the launched document itself places a sibling (or new root)
+        outside the launched subtree. Duplicating a sub-document also falls back
+        to ``Document.add_root()`` when the caller lacks ``children_create`` on
+        the source's parent (e.g. a handout reader), so both cases are refused.
+        """
+        launched = self._resolve_document(context)
+        if launched is None or source.pk == launched.pk:
+            return False
+        try:
+            parent = source.get_parent()
+        except Document.DoesNotExist:
+            return False
+        if parent is None or not self._document_in_subtree(parent, context):
+            return False
+        return bool(parent.get_abilities(request.user).get("children_create"))
+
+    def _resolve_move_documents(self, source, context, target_uuid, *, lock):
+        """Return ``(launched, fresh_source, target)``, locking rows in PK order when atomic."""
         launched = self._resolve_document(context)
         if launched is None:
-            return False
+            return None, None, None
+        if lock and connection.in_atomic_block:
+            ids = sorted({launched.pk, source.pk, target_uuid})
+            locked = {
+                doc.pk: doc
+                for doc in Document.objects.select_for_update()
+                .only("id", "path")
+                .filter(pk__in=ids)
+                .order_by("pk")
+            }
+            return (
+                locked.get(launched.pk),
+                locked.get(source.pk),
+                locked.get(target_uuid),
+            )
         try:
-            source = Document.objects.only("path").get(pk=view.kwargs["pk"])
-        except Document.DoesNotExist, ValidationError, ValueError:
-            return False
-        if source.pk == launched.pk:
+            target = Document.objects.only("path").get(pk=target_uuid)
+        except (Document.DoesNotExist, ValidationError, ValueError):
+            return launched, source, None
+        return launched, source, target
+
+    def _move_stays_in_subtree(self, request, source, context, *, lock=False):
+        """Keep DocumentViewSet.move destinations inside the launched subtree."""
+        launched = self._resolve_document(context)
+        if launched is None or source.pk == launched.pk:
             return False
         data = getattr(request, "data", None)
-        if not isinstance(data, Mapping):
-            return False
-        target_id = data.get("target_document_id")
-        if not target_id:
-            return False
-        try:
-            target = Document.objects.only("path").get(pk=target_id)
-        except Document.DoesNotExist, ValidationError, ValueError:
-            return False
-        if not self._document_in_subtree(target, context):
+        target_uuid = _parse_move_target_uuid(data)
+        if target_uuid is _DEFER_TO_SERIALIZER:
+            return True
+        launched, fresh_source, target = self._resolve_move_documents(
+            source, context, target_uuid, lock=lock
+        )
+        if (
+            launched is None
+            or fresh_source is None
+            or target is None
+            or (lock and fresh_source.path != source.path)
+            or not fresh_source.path.startswith(launched.path)
+            or not target.path.startswith(launched.path)
+        ):
             return False
         if target.pk == launched.pk:
-            position = data["position"] if "position" in data else "first-child"
+            position = data["position"] if "position" in data else "last-child"
             return isinstance(position, str) and position in _CHILD_MOVE_POSITIONS
         return True
 

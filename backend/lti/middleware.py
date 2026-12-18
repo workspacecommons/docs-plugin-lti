@@ -71,7 +71,7 @@ class LtiContextMiddleware(MiddlewareMixin):
         if not request.user.is_authenticated:
             return
         has_lti_context = "lti_context" in request.session
-        has_deep_link = DEEP_LINK_SESSION_KEY in request.session
+        has_deep_link = request.session.get(DEEP_LINK_SESSION_KEY) is not None
         if not has_lti_context and not has_deep_link:
             return
         if has_lti_context and has_deep_link:
@@ -81,11 +81,21 @@ class LtiContextMiddleware(MiddlewareMixin):
             )
             logout(request)
             return
-        if request.user.is_staff or request.user.is_superuser:
-            logger.info(
-                "LTI session of user %s ended: staff/superuser accounts are not allowed",
-                request.user.pk,
+        if has_lti_context and DEEP_LINK_SESSION_KEY in request.session:
+            # Remove the ``None`` tombstone written by the new-tab hand-off so
+            # it does not linger in the first-party session.
+            request.session.pop(DEEP_LINK_SESSION_KEY, None)
+        if (
+            not request.user.is_active
+            or request.user.is_staff
+            or request.user.is_superuser
+        ):
+            reason = (
+                "user account is inactive"
+                if not request.user.is_active
+                else "staff/superuser accounts are not allowed"
             )
+            logger.info("LTI session of user %s ended: %s", request.user.pk, reason)
             logout(request)
             return
         if not has_lti_context:

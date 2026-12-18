@@ -179,12 +179,14 @@ def _match_existing_user(platform, claims):
             sub__startswith=GHOST_SUB_PREFIX
         )[:2]
     )
-    if (
-        len(candidates) != 1
-        or not candidates[0].is_active
-        or candidates[0].is_staff
-        or candidates[0].is_superuser
-    ):
+    if len(candidates) != 1 or not candidates[0].is_active:
+        return None
+    if candidates[0].is_staff or candidates[0].is_superuser:
+        logger.warning(
+            "LTI auto-match skipped privileged account user=%s platform=%s",
+            candidates[0].pk,
+            platform.key,
+        )
         return None
     return candidates[0]
 

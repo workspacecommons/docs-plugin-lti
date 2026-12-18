@@ -144,7 +144,8 @@ the default, `email`, check:
 - the LMS actually sends the `email` claim in the `id_token`;
 - it is the same address as the Docs account's (case does not matter);
 - no other Docs account has the same address;
-- the Docs user is **active**;
+- the Docs user is **active** and is **neither staff nor superuser** (admin
+  accounts are never matched to LTI launches);
 - `auto_match_user` is `true` for the platform (it defaults to `false`: without it every LTI user is a ghost).
 
 ### "Activity not configured" (`LINK_NOT_CONFIGURED`)
